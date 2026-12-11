@@ -8,7 +8,7 @@ import json
 import tkinter as tk
 import re
 
-import db
+from db import db
 
 root: tk.Tk = None #type:ignore
 

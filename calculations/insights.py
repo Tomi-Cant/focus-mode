@@ -203,9 +203,9 @@ def _eligible_trend(values):
 
 def _friendly_subject(process_name):
     try:
-        from suggestion_ui import humanize_application_name
+        from ui.suggestion_ui import humanize_application_name
         return humanize_application_name(process_name)
-    except Exception:
+    except (ImportError, ValueError):
         return process_name.removesuffix(".exe").replace("_", " ").replace(".", " ").title()
 
 

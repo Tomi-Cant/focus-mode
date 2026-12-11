@@ -4,19 +4,19 @@ Focused Up helps you make room for work, study, and the things that matter by ke
 
 ## Technical features
 
-Focused Up is a Windows desktop app written in Python with a tkinter interface. It is built as four separate programs that share state only through a local SQLite database, so enforcement and tracking keep working even when the main window is closed.
+Focused Up is a Windows desktop app written in Python with a tkinter interface. The setup application installs the Python scripts used for enforcement and tracking, which share state through a local SQLite database so they keep working when the main window is closed.
 
 | Program | Role |
 |---|---|
-| `Focused Up` (`initialize_app.py`) | Setup wizard, schedule editor and settings |
-| `FocusedUpScript` (`main.py`) | Runs in the background and closes blocked apps on schedule |
-| `FocusedUpSampler` (`sampler.py`) | Always-on process that records app usage |
-| `FocusedUpUsageScheduler` (`usage_scheduler.py`) | Periodic task for daily processing |
+| `Focused Up` (`scripts/initialize_app.py`) | Setup wizard, schedule editor and settings |
+| `FocusedUpScript` (`scripts/main.py`) | Runs in the background and closes blocked apps on schedule |
+| `FocusedUpSampler` (`scripts/sampler.py`) | Always-on process that records app usage |
+| `FocusedUpUsageScheduler` (`scripts/usage_scheduler.py`) | Periodic task for daily processing |
 
 ## Enforcement
 - Schedules have start and end times, active days, a blocked-app list and an optional daily time allowance
 - Configurable actions on start and finish (open an app or website, sleep or shut down the PC), with replacement apps or sites opened in a set order or at random
-- Registered with Windows Task Scheduler during setup and launched silently through `SilentRun.vbs` and `StartProcess.bat`, so it restarts after shutdowns or errors
+- Registered with Windows Task Scheduler during setup and launched silently with `pythonw.exe`, so it restarts after shutdowns or errors
 
 ## Usage tracking and habit analysis
 - Records the foreground app and a snapshot of open apps, and ignores idle time using the Win32 `GetLastInputInfo` API
@@ -54,17 +54,13 @@ Install dependencies and PyInstaller:
 pip install -r requirements.txt
 ```
 
-Build the setup application, main application, sampler, and usage scheduler:
+Build the setup application:
 
 ```cmd
-pyinstaller --onedir --noupx --windowed --icon=focused_up_logo.ico --name "Focused Up" initialize_app.py
-pyinstaller --onedir --noupx --windowed --icon=focused_up_logo.ico --name "FocusedUpScript" main.py
-pyinstaller --onedir --noupx --windowed --icon=focused_up_logo.ico --name "FocusedUpSampler" sampler.py
-pyinstaller --onedir --noupx --windowed --icon=focused_up_logo.ico --name "FocusedUpUsageScheduler" usage_scheduler.py
+pyinstaller --onedir --noupx --windowed --icon=focused_up_logo.ico --add-data "scripts/*.py;scripts" --add-data "ui/*.py;ui" --add-data "calculations/*.py;calculations" --add-data "helpers/*.py;helpers" --add-data "db/*.py;db" --name "Focused Up" scripts/initialize_app.py
 ```
 
-2. Put `focused_up_logo.ico`, `StartProcess.bat`, and `SilentRun.vbs` in the
-   `dist` folder. They support persistence after shutdowns or errors.
+2. Put `focused_up_logo.ico` in the `dist` folder.
 3. Open the `dist` folder and run `Focused Up.exe`.
 4. On first launch, approve the administrator permission request so setup can
    install the application and scheduled tasks.
@@ -74,8 +70,8 @@ After setup, Focused Up automatically opens and you can start creating your sche
 
 ## Updating versions (optional)
 
-Rebuild all executables after making application changes and update the current
-version in `initialize_app.py` before distributing a new release.
+Rebuild the setup application after making application changes and update the
+current version in `scripts/initialize_app.py` before distributing a new release.
 
 Focused Up is designed to help you stay focused while keeping your schedule and preferences in your hands.
 

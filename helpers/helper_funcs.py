@@ -3,7 +3,7 @@
 # Date: 08/12/2025
 import tkinter as tk
 import random
-import vars
+from helpers import vars
 from pygame import mixer
 from tkinter import messagebox
 import os

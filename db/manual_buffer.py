@@ -17,7 +17,7 @@ _LOCK = threading.Lock()
 
 BAN_RULE_COLUMNS = [
     "name",
-    "program",
+    "programs",
     "start_time",
     "end_time",
     "days",
@@ -27,7 +27,6 @@ BAN_RULE_COLUMNS = [
     "time_left",
     "on_finish",
     "enabled",
-    "alowed_time",
     "on_start",
     "convertted",
     "warning_tiimes",
@@ -70,7 +69,7 @@ def init_buffer(database_path=None):
             """
             CREATE TABLE IF NOT EXISTS pending_changes (
                 name TEXT PRIMARY KEY,
-                program TEXT NOT NULL DEFAULT '[]',
+                programs TEXT NOT NULL DEFAULT '[]',
                 start_time TEXT NOT NULL DEFAULT '00:00',
                 end_time TEXT NOT NULL DEFAULT '23:59',
                 days TEXT NOT NULL DEFAULT '[]',
@@ -80,7 +79,6 @@ def init_buffer(database_path=None):
                 time_left REAL NOT NULL DEFAULT 0 CHECK (time_left >= 0),
                 on_finish INTEGER NOT NULL DEFAULT 0 CHECK (on_finish IN (0, 1)),
                 enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
-                alowed_time REAL NOT NULL DEFAULT 0 CHECK (alowed_time >= 0),
                 on_start INTEGER NOT NULL DEFAULT 0 CHECK (on_start IN (0, 1)),
                 convertted TEXT NOT NULL DEFAULT '[]',
                 warning_tiimes TEXT NOT NULL DEFAULT '[]'
@@ -92,7 +90,7 @@ def init_buffer(database_path=None):
 
 def _encode_json_fields(payload):
     encoded = dict(payload)
-    for col in ("program", "days", "productive", "convertted", "warning_tiimes", "converted", "warning_times"):
+    for col in ("programs", "days", "productive", "convertted", "warning_tiimes", "converted", "warning_times"):
         if col in encoded and not isinstance(encoded[col], str):
             encoded[col] = json.dumps(encoded[col], ensure_ascii=False, separators=(",", ":"))
     return encoded
@@ -109,6 +107,184 @@ def load_pending_into_memory(database_path=None):
                 "op": "set",
                 "payload": dict(row),
             }
+
+
+def get_pending_changes(database_path=None):
+    """Return queued database changes in a stable, UI-friendly order."""
+    init_buffer(database_path)
+    with closing(_connect(database_path)) as connection:
+        columns = _row_columns(connection, "pending_changes")
+        order_column = "id" if "id" in columns else "name"
+        rows = connection.execute(
+            "SELECT * FROM pending_changes ORDER BY %s" % order_column
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+PENDING_CHANGE_FIELD_LABELS = {
+    "enabled": "Status",
+    "start_time": "Starts",
+    "end_time": "Ends",
+    "allowed_hours": "Allowed time",
+    "days": "Active days",
+    "programs": "Blocked programs",
+    "productive": "Replacement programs/sites",
+    "select_type": "Replacement mode",
+    "on_start": "When started",
+    "on_finish": "When finished",
+    "warning_times": "Warnings",
+    "converted": "Converted programs",
+    "old_name": "Previous name",
+}
+
+
+def _decode_pending_value(value):
+    if not isinstance(value, str):
+        return value
+    try:
+        return json.loads(value)
+    except json.JSONDecodeError:
+        return value
+
+
+def _format_pending_field(field, value):
+    value = _decode_pending_value(value)
+    if field == "enabled":
+        return "Enabled" if bool(value) else "Disabled"
+    if field == "allowed_hours":
+        return f"{value:g} hours" if isinstance(value, (int, float)) else str(value)
+    if field in {"days", "programs", "productive", "converted", "warning_times"}:
+        if isinstance(value, list):
+            if field == "days":
+                normalized_days = {
+                    str(day).strip().casefold()
+                    for day in value
+                }
+                weekdays = {
+                    "monday",
+                    "tuesday",
+                    "wednesday",
+                    "thursday",
+                    "friday",
+                }
+                weekends = {"saturday", "sunday"}
+                all_days = weekdays | weekends
+                if normalized_days == all_days:
+                    return "Every day"
+                if normalized_days == weekdays:
+                    return "Weekdays"
+                if normalized_days == weekends:
+                    return "Weekends"
+            if field == "warning_times":
+                warning_values = [
+                    str(item // 60) if isinstance(item, int) else str(item)
+                    for item in value
+                ]
+                return f"{', '.join(warning_values)} min(s)"
+            return ", ".join(str(item) for item in value) or "None"
+        return str(value)
+    if field == "on_start":
+        return "Nothing" if value in (0, None) else str(value)
+    if field == "on_finish":
+        return {
+            0: "Nothing",
+            1: "Shutdown PC",
+            2: "Sleep PC",
+        }.get(value, str(value))
+    return str(value)
+
+
+def get_pending_change_details(change):
+    """Return labeled fields for a readable Pending Changes card."""
+    details = []
+    ignored = {
+        "id",
+        "name",
+        "key",
+        "op",
+        "table_name",
+        "ts",
+        "payload_json",
+        "convertted",
+        "warning_tiimes",
+    }
+
+    payload = change.get("payload_json")
+    if payload:
+        decoded_payload = _decode_pending_value(payload)
+        if isinstance(decoded_payload, dict):
+            change = {**change, **decoded_payload}
+
+    operation = change.get("op")
+    for field, label in PENDING_CHANGE_FIELD_LABELS.items():
+        if operation in {"add", "remove"} and field == "programs":
+            continue
+        value = change.get(field)
+        if value in (None, "", "[]", "{}"):
+            continue
+        details.append((label, _format_pending_field(field, value)))
+
+    if operation in {"add", "remove"}:
+        programs = _decode_pending_value(change.get("programs"))
+        if isinstance(programs, list) and programs:
+            prefix = "+" if operation == "add" else "-"
+            details.append(
+                (
+                    "Added programs" if operation == "add" else "Removed programs",
+                    f"{prefix}({', '.join(str(program) for program in programs)})",
+                )
+            )
+    return details
+
+
+def format_pending_change(change):
+    """Return a readable fallback summary for non-UI callers."""
+    name = change.get("name") or change.get("key") or "Unnamed change"
+    operation = change.get("op") or "set"
+    details = get_pending_change_details(change)
+    summary = f"{name} — {operation}"
+    if details:
+        summary += ": " + ", ".join(f"{label}: {value}" for label, value in details)
+    return summary
+
+
+def update_pending_change(change_id, payload, database_path=None):
+    """Update a queued change after the user revises it in the UI."""
+    init_buffer(database_path)
+    payload = _encode_json_fields(payload)
+    with _LOCK:
+        with closing(_connect(database_path)) as connection:
+            columns = set(_row_columns(connection, "pending_changes"))
+            editable_columns = [
+                column
+                for column in payload
+                if column in columns and column not in {"id", "op"}
+            ]
+            if not editable_columns:
+                return False
+            assignments = ", ".join(
+                f"{column} = ?" for column in editable_columns
+            )
+            values = [payload[column] for column in editable_columns]
+            cursor = connection.execute(
+                f"UPDATE pending_changes SET {assignments} WHERE id = ?",
+                (*values, change_id),
+            )
+            connection.commit()
+            return cursor.rowcount == 1
+
+
+def delete_pending_change(change_id, database_path=None):
+    """Remove one queued change selected in the Pending Changes UI."""
+    init_buffer(database_path)
+    with _LOCK:
+        with closing(_connect(database_path)) as connection:
+            cursor = connection.execute(
+                "DELETE FROM pending_changes WHERE id = ?",
+                (change_id,),
+            )
+            connection.commit()
+            return cursor.rowcount == 1
 
 
 def queue_change(table_name="ban_rules", op="set", key=None, payload=None, database_path=None):
@@ -320,7 +496,7 @@ def get_app_setting(process_name, database_path=None):
     }
 def load_effective_time_groups(database_path=None):
     """Load schedules from SQLite, overlaying buffered ban-rule edits."""
-    import db
+    from db import db
 
     groups = db.load_blacklist()
     with _LOCK:

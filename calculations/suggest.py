@@ -7,14 +7,14 @@ from contextlib import closing
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from baseline import get_baseline, is_above_baseline
-from categories import get_category
-from manual_buffer import get_app_setting
+from calculations.baseline import get_baseline, is_above_baseline
+from calculations.categories import get_category
+from db.manual_buffer import get_app_setting
 
 
 W_FG = 1.0
 W_OPEN = 0.25
-MAX_APP_CANDIDATES = 2
+MAX_APP_CANDIDATES = 3
 
 CATEGORY_DAILY_CAPS = {
     "game": 120.0,
@@ -121,7 +121,7 @@ def _recently_suggested(database_path, process_name=None, category=None, days=7)
 
 
 def generate_suggestions(database_path=None, date=None):
-    """Generate at most two app suggestions, plus one category ban when needed."""
+    """Generate at most three app suggestions, plus one category ban when needed."""
     database_path = Path(database_path) if database_path else get_database_path()
     date = date or datetime.now().date().isoformat()
     timestamp = datetime.now().astimezone().isoformat(timespec="seconds")

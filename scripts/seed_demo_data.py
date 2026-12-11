@@ -10,6 +10,13 @@ Everything comes from one list of fake sessions, so daily_usage and the raw samp
 Re-running replaces the seeded dates instead of duplicating them.
 """
 
+from pathlib import Path
+import sys
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
 import argparse
 import os
 import random
@@ -17,7 +24,6 @@ import shutil
 import sqlite3
 import sys
 from datetime import date, datetime, time, timedelta
-from pathlib import Path
 
 SAMPLE_SECONDS = 10       # spacing of foreground samples (matches the sampler loop)
 SNAPSHOT_SECONDS = 300    # spacing of "what is open" snapshots (every 5 minutes)
@@ -158,7 +164,7 @@ def vary_minecraft(blocks, windows, factor):
 
 def default_db_path():
     try:
-        import db  # the app's own module, if it's next to this script
+        from db import db
         return Path(db.get_database_path())
     except Exception:
         return Path(os.environ["LOCALAPPDATA"]) / "Focused Up" / "usage.db"
@@ -171,7 +177,7 @@ def ensure_tables(path):
     if {"samples", "daily_usage", "app_settings"} <= have:
         return
     try:
-        import db
+        from db import db
         db.init_db(path)
     except Exception as error:
         sys.exit(f"Tables are missing and db.init_db() failed ({error}). Run db.py first.")

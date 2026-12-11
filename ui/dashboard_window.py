@@ -28,7 +28,7 @@ from collections.abc import Callable, Mapping, Sequence
 from tkinter import messagebox
 from typing import Any
 from pathlib import Path
-import app_icon
+from ui import app_icon
 
 
 COLORS = {

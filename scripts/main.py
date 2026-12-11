@@ -2,23 +2,25 @@
 # Purpose: helps users focus by closing programs at set times and days, can be used for work, school, or just to limit distractions
 # Date: 08/12/2025
 
-# pyinstaller --onedir --noupx --windowed --icon=focused_up_logo.ico --name "Focused Up" initialize_app.py      
-# pyinstaller --onedir --noupx --windowed --icon=focused_up_logo.ico --name "FocusedUpScript" main.py
-# pyinstaller --onedir --noupx --windowed --icon=focused_up_logo.ico --name "FocusedUpSampler" .py      
-# pyinstaller --onedir --noupx --windowed --icon=focused_up_logo.ico --name "FocusedUpUsageScheduler" usage_scheduler.py
+
+from pathlib import Path
+import sys
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
 
 import win32gui
 import datetime
-import proc_funcs
+from helpers import proc_funcs
 import time
-import sys
 import json
 import subprocess
 import webbrowser
-from helper_funcs import time_seperator, cull_times, find_last_run, play_audio
+from helpers.helper_funcs import time_seperator, cull_times, find_last_run, play_audio
 
-import vars
-import manual_buffer
+from helpers import vars
+from db import manual_buffer
 
 
 def ensure_sampler_running():

@@ -3,15 +3,15 @@
 # Date: 08/12/2025
 import re
 import subprocess
-import window_to_process
+from helpers import window_to_process
 from win32gui import PostMessage
 from win32api import ShellExecute
 import win32con
 import psutil
 import threading
-import vars
+from helpers import vars
 import webbrowser
-import db
+from db import db
 
 import random
 
@@ -102,19 +102,21 @@ def show_no_productive_warning(time_group_key=None):
     def silence_indefinitely():
         rule = vars.time_group[time_group_key]
         rule["no_productive_silenced"] = True
-        import db
+        from db import db
         db.save_blacklist(vars.time_group)
         popup.destroy()
-
-    tk.Button(popup, text="OK", command=popup.destroy).pack(
-        side="left", padx=(20, 5), pady=(0, 15)
-    )
-    tk.Button(
-        popup,
-        text="Silence indefinitely",
-        command=silence_indefinitely,
-    ).pack(side="right", padx=(5, 20), pady=(0, 15))
-    popup.mainloop()
+    try:
+        tk.Button(popup, text="OK", command=popup.destroy).pack(
+            side="left", padx=(20, 5), pady=(0, 15)
+        )
+        tk.Button(
+            popup,
+            text="Silence indefinitely",
+            command=silence_indefinitely,
+        ).pack(side="right", padx=(5, 20), pady=(0, 15))
+        popup.mainloop()
+    except Exception as e:
+        pass  # ignore errors if the popup is closed before the buttons are created
 
 def sleep_pc(curr_time):
     print("slept")

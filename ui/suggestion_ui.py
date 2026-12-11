@@ -8,8 +8,8 @@ from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-import manual_buffer
-from manual_buffer import queue_change
+from db import manual_buffer
+from db.manual_buffer import queue_change
 
 
 _shown_dates = set()
@@ -127,8 +127,9 @@ def is_fullscreen_foreground():
 
         window = win32gui.GetForegroundWindow()
         left, top, right, bottom = win32gui.GetWindowRect(window)
-        work_area = win32api.GetMonitorInfo(win32api.MonitorFromWindow(window))[2]
-        monitor = win32api.GetMonitorInfo(win32api.MonitorFromWindow(window))[1]
+        monitor_info = win32api.GetMonitorInfo(win32api.MonitorFromWindow(window))
+        work_area = monitor_info["Work"]
+        monitor = monitor_info["Monitor"]
         fills_monitor = (left, top, right, bottom) == monitor
         return fills_monitor and (left, top, right, bottom) != work_area
     except Exception:
@@ -187,8 +188,9 @@ def set_suggestion_outcome(suggestion, outcome, database_path=None):
             database_path=database_path,
         )
     if outcome == "accepted":
+        from calculations import anomaly_to_ban_rule
         try:
-            import anomaly_to_ban_rule
+            
             anomaly_to_ban_rule.queue_from_suggestion(
                 suggestion,
                 display_name=application_display_name(
@@ -238,7 +240,7 @@ def create_accepted_usage_limit(suggestion, database_path=None):
     if end_hour == start_hour:
         end_hour = (start_hour + 1) % 24
 
-    from bans import category_baseline
+    from calculations.bans import category_baseline
 
     try:
         baseline = category_baseline(category, database_path=database_path)
@@ -303,7 +305,7 @@ def show_suggestion(parent=None, database_path=None, standalone=False):
         window = tk.Toplevel(parent) if parent is not None else tk.Toplevel()
     window.title("Focus suggestion")
     if not standalone:
-        window.transient(parent if parent is not None else window.master)
+        window.transient(parent) if parent is not None else window.transient()
     window.grab_set()
     window.resizable(False, False)
 

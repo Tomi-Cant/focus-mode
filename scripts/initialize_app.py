@@ -3,18 +3,72 @@
 # Date: 08/12/2025
 
 
+from pathlib import Path
+import sys
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
 import os
 import subprocess
-import vars
-import os.path as path
+from helpers import vars
 import tkinter as tk
 from tkinter import messagebox, ttk
-import create_task
-import sys
-import target_edit
-import app_icon
+from helpers import create_task
+from ui import target_edit
+from ui import app_icon
 
 CURRENT_APP_VERSION = 2.0
+APP_FOLDER_NAME = "Focused Up"
+TASK_CONFIG = {
+    "main": {
+        "name": "FocusedUpTask",
+        "script": "main.py",
+        "script_arg": "script_path",
+        "create": "create_scheduled_task",
+        "error": "The scheduled task could not be created.",
+    },
+    "sampler": {
+        "name": "FocusedUpSampler",
+        "script": "sampler.py",
+        "script_arg": "sampler_script_path",
+        "create": "create_sampler_task",
+        "error": "The usage sampler task could not be created.",
+    },
+    "usage_scheduler": {
+        "name": "FocusedUpUsageScheduler",
+        "script": "usage_scheduler.py",
+        "script_arg": "scheduler_script_path",
+        "create": "create_usage_scheduler_task",
+        "error": "The usage scheduler task could not be created.",
+    },
+}
+
+
+def get_setup_paths():
+    source_dir = (
+        Path(sys.executable).resolve().parent.parent
+        if getattr(sys, "frozen", False)
+        else PROJECT_ROOT
+    )
+    install_dir = Path(os.environ["ProgramFiles"]) / APP_FOLDER_NAME
+    script_dir = install_dir / "scripts"
+    return source_dir, install_dir, script_dir
+
+
+def create_scheduled_tasks(pythonw_path, script_dir):
+    for task in TASK_CONFIG.values():
+        create_task_function = getattr(create_task, task["create"])
+        task_args = {
+            "pythonw_path": str(pythonw_path),
+            "task_name": task["name"],
+            task["script_arg"]: str(script_dir / task["script"]),
+        }
+
+        if not create_task_function(**task_args):
+            return task["error"]
+    return None
 
 
 def show_setup_welcome(root, admin_confirmation=False):
@@ -151,45 +205,43 @@ import pyuac
 def initalize_app() -> None:
     if not pyuac.isUserAdmin():
         return
-    curr_dir=path.abspath(path.dirname(path.dirname(sys.executable)))
-    dir_path: str = path.join(os.environ["ProgramFiles"], "Focused Up")
-    copy_result = subprocess.run(["robocopy", curr_dir, dir_path , "/s"],creationflags=subprocess.CREATE_NO_WINDOW)
+
+    source_dir, install_dir, script_dir = get_setup_paths()
+    copy_result = subprocess.run(
+        ["robocopy", str(source_dir), str(install_dir), "/s"],
+        creationflags=subprocess.CREATE_NO_WINDOW,
+    )
     if copy_result.returncode >= 8:
-        messagebox.showerror("Setup Incomplete", "The application files could not be copied. Setup was not completed.")
+        messagebox.showerror(
+            "Setup Incomplete",
+            "The application files could not be copied. Setup was not completed.",
+        )
         return
-    
-    task_created = create_task.create_scheduled_task(
-        task_name="FocusedUpTask",
-        script_path='wscript.exe',
-        script_args=f'"{dir_path}\\SilentRun.vbs" "{dir_path}\\StartProcess.bat"',
-    )
-    if not task_created:
-        messagebox.showerror("Setup Incomplete", "The scheduled task could not be created. Setup was not completed.")
+
+    try:
+        pythonw_path = create_task.get_pythonw_path()
+    except FileNotFoundError as error:
+        messagebox.showerror("Setup Incomplete", str(error))
         return
-    task_created =create_task.create_sampler_task(
-        f"{dir_path}\\FocusedUpSampler\\FocusedUpSampler.exe"
-    )
-    if not task_created:
-        messagebox.showerror("Setup Incomplete", "The usage sampler task could not be created. Setup was not completed.")
+
+    task_error = create_scheduled_tasks(pythonw_path, script_dir)
+    if task_error:
+        messagebox.showerror(
+            "Setup Incomplete",
+            f"{task_error} Setup was not completed.",
+        )
         return
-    task_created = create_task.create_usage_scheduler_task(
-        f"{dir_path}\\FocusedUpUsageSchduler\\FocusedUpUsageSchduler.exe"
-    )
-    if not task_created:
-        messagebox.showerror("Setup Incomplete", "The usage scheduler task could not be created. Setup was not completed.")
-        return
+
     if ask_desktop_icon() is True:
-        target = path.join(dir_path,"Focused Up", "Focused Up.exe")
-        ps = f'''
-        $desktop = [Environment]::GetFolderPath("Desktop")
-        $s = (New-Object -ComObject WScript.Shell).CreateShortcut("$desktop\\Focused Up.lnk")
-        $s.TargetPath = "{target}"
-        $s.WorkingDirectory = "{dir_path}"
-        $s.Save()
-        '''
-        shortcut_result = subprocess.run(["powershell", "-NoProfile", "-Command", ps], check=True)
-        if shortcut_result.returncode != 0:
-            messagebox.showerror("Setup Incomplete", "The desktop shortcut could not be created. Setup was not completed.")
+        shortcut_created = create_task.create_desktop_shortcut(
+            str(pythonw_path),
+            str(script_dir / TASK_CONFIG["main"]["script"]),
+        )
+        if not shortcut_created:
+            messagebox.showerror(
+                "Setup Incomplete",
+                "The desktop shortcut could not be created. Setup was not completed.",
+            )
             return
 
     vars.configs["version"] = CURRENT_APP_VERSION

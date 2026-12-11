@@ -9,8 +9,8 @@ from statistics import median
 
 import os
 
-from baseline import get_baseline
-from categories import get_category
+from calculations.baseline import get_baseline
+from calculations.categories import get_category
 
 
 # Change the starting allowance policy here without editing ban logic.
@@ -118,7 +118,7 @@ def check_ban(process_name, now=None, database_path=None):
     with closing(_connect(database_path)) as connection:
         rule = connection.execute(
             """
-            SELECT name, start_time, end_time, alowed_time
+            SELECT name, start_time, end_time, time_left
             FROM ban_rules WHERE name = ?
             """,
             (category,),
@@ -128,7 +128,7 @@ def check_ban(process_name, now=None, database_path=None):
         return False
 
     used = _used_minutes(category, now.date().isoformat(), database_path)
-    if used < float(rule["alowed_time"]) / 60:
+    if used < float(rule["time_left"]) / 60:
         return False
 
     with closing(_connect(database_path)) as connection:
@@ -158,7 +158,7 @@ def create_ban(category, start_hour, end_hour, database_path=None, updated_ts=No
             UPDATE ban_rules SET
                 start_time = ?,
                 end_time = ?,
-                alowed_time = ?
+                allowed_hours = ?
             WHERE name = ?
             """,
             (
@@ -174,7 +174,7 @@ def create_ban(category, start_hour, end_hour, database_path=None, updated_ts=No
             connection.execute(
                 """
                 INSERT INTO ban_rules
-                    (name, start_time, end_time, alowed_time)
+                    (name, start_time, end_time, time_left)
                 VALUES (?, ?, ?, ?)
                 """,
                 (category, f"{int(start_hour):02d}:00", f"{int(end_hour):02d}:00", allowance * 60),
@@ -193,7 +193,7 @@ def adjust_bans_weekly(database_path=None, now=None):
     with closing(_connect(database_path)) as connection:
         rules = connection.execute(
             """
-            SELECT name, alowed_time FROM ban_rules
+            SELECT name, time_left FROM ban_rules
             """
         ).fetchall()
         for rule in rules:
@@ -207,7 +207,7 @@ def adjust_bans_weekly(database_path=None, now=None):
             ).fetchone()[0]
 
             baseline = category_baseline(category, database_path)
-            allowance_seconds = float(rule["alowed_time"])
+            allowance_seconds = float(rule["time_left"]) 
             ceiling = baseline if baseline is not None else allowance_seconds / 60
             allowance = allowance_seconds / 60
             if attempts > ATTEMPT_THRESHOLD:
@@ -219,10 +219,10 @@ def adjust_bans_weekly(database_path=None, now=None):
             allowance = min(ceiling, allowance)
             connection.execute(
                 """
-                UPDATE ban_rules SET alowed_time = ?, time_left = ?
+                UPDATE ban_rules SET time_left = ?
                 WHERE name = ?
                 """,
-                (allowance * 60, allowance * 60, category),
+                (allowance * 60, category),
             )
             changes.append((category, attempts, allowance))
         connection.commit()
@@ -266,7 +266,7 @@ def finalize_ban_window(category, now=None, database_path=None, rng=None):
     with closing(_connect(database_path)) as connection:
         rule = connection.execute(
             """
-            SELECT name, start_time, end_time, alowed_time
+            SELECT name, start_time, end_time, allowed_hours
             FROM ban_rules WHERE name = ?
             """,
             (category,),
@@ -281,7 +281,7 @@ def finalize_ban_window(category, now=None, database_path=None, rng=None):
             (category, now.replace(hour=0, minute=0, second=0, microsecond=0).isoformat(timespec="seconds")),
         ).fetchone()[0]
 
-    allowance = float(rule["alowed_time"]) / 60
+    allowance = float(rule["time_left"]) / 60
     used = _used_minutes(category, now.date().isoformat(), database_path)
     exhausted = used >= allowance
     remaining_ratio = max(0.0, 1.0 - (used / allowance)) if allowance > 0 else 0.0
@@ -305,10 +305,10 @@ def finalize_ban_window(category, now=None, database_path=None, rng=None):
     with closing(_connect(database_path)) as connection:
         connection.execute(
             """
-            UPDATE ban_rules SET alowed_time = ?, time_left = ?
+            UPDATE ban_rules SET  time_left = ?
                 WHERE name = ?
             """,
-            (allowance * 60, allowance * 60, category),
+            (allowance * 60, category),
         )
         connection.commit()
     return allowance

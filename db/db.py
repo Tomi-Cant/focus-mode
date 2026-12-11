@@ -3,11 +3,11 @@
 import json
 import math
 import os
+import copy
 import sqlite3
 from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
-
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS samples (
@@ -55,8 +55,8 @@ CREATE TABLE IF NOT EXISTS app_names (
 );
 
 CREATE TABLE IF NOT EXISTS ban_rules (
-    name TEXT PRIMARY KEY,
-    program TEXT NOT NULL DEFAULT '[]',
+    name TEXT ,
+    programs TEXT NOT NULL DEFAULT '[]',
     start_time TEXT NOT NULL DEFAULT '00:00',
     end_time TEXT NOT NULL DEFAULT '23:59',
     days TEXT NOT NULL DEFAULT '[]',
@@ -66,10 +66,10 @@ CREATE TABLE IF NOT EXISTS ban_rules (
     time_left REAL NOT NULL DEFAULT 0 CHECK (time_left >= 0),
     on_finish INTEGER NOT NULL DEFAULT 0 ,
     enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
-    alowed_time REAL NOT NULL DEFAULT 0 CHECK (alowed_time >= 0),
     on_start INTEGER NOT NULL DEFAULT 0 ,
     converted TEXT NOT NULL DEFAULT '[]',
-    warning_times TEXT NOT NULL DEFAULT '[]'
+    warning_times TEXT NOT NULL DEFAULT '[]',
+    id INTEGER NOT NULL DEFAULT 0 PRIMARY KEY AUTOINCREMENT
 );
 
 CREATE INDEX IF NOT EXISTS ban_rules_name_idx ON ban_rules (name);
@@ -101,13 +101,9 @@ CREATE TABLE IF NOT EXISTS active_audio (
 
 CREATE TABLE IF NOT EXISTS pending_changes (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    ts TEXT NOT NULL,
-    table_name TEXT NOT NULL,
-    op TEXT NOT NULL CHECK (op IN ('set', 'delete')),
-    key TEXT NOT NULL,
-    payload_json TEXT,
+    op TEXT NOT NULL CHECK (op IN ('replace', 'add', 'remove')),
     name TEXT,
-    program TEXT,
+    programs TEXT,
     start_time TEXT,
     end_time TEXT,
     days TEXT,
@@ -117,11 +113,10 @@ CREATE TABLE IF NOT EXISTS pending_changes (
     time_left REAL,
     on_finish INTEGER,
     enabled INTEGER,
-    alowed_time REAL,
     on_start INTEGER,
     converted TEXT,
     warning_times TEXT,
-    UNIQUE(table_name, key)
+    UNIQUE(id)
 );
 
 CREATE TABLE IF NOT EXISTS sampler_heartbeat (
@@ -146,6 +141,17 @@ APP_NAME_FALLBACKS = {
     "vlc.exe": "VLC Media Player",
     "minecraft.windows.exe": "Minecraft",
 }
+
+def _loads(value, default=None):
+    """json.loads that tolerates NULLs and legacy plain-int values."""
+    if value is None:
+        return default
+    if isinstance(value, (int, float)):
+        return value
+    try:
+        return json.loads(value)
+    except (TypeError, ValueError):
+        return value
 
 
 def set_app_name(process_name, display_name, db_path=None):
@@ -384,9 +390,9 @@ def _relax_ban_rules_checks(connection):
     ).fetchone()
     if not row or "on_finish IN (0, 1)" not in row[0]:
         return
-    cols = ("name, program, start_time, end_time, days, productive, "
+    cols = ("name, programs, start_time, end_time, days, productive, "
             "select_type, allowed_hours, time_left, on_finish, enabled, "
-            "alowed_time, on_start, converted, warning_times")
+            "on_start, converted, warning_times")
     connection.execute("DROP INDEX IF EXISTS ban_rules_name_idx")
     connection.execute("ALTER TABLE ban_rules RENAME TO ban_rules_old")
     connection.executescript(_SCHEMA)   # recreates ban_rules with the new definition
@@ -398,7 +404,7 @@ def _relax_ban_rules_checks(connection):
 def _prepare_ban_rules_migration(connection):
     required_columns = {
         "name",
-        "program",
+        "programs",
         "start_time",
         "end_time",
         "days",
@@ -408,7 +414,6 @@ def _prepare_ban_rules_migration(connection):
         "time_left",
         "on_finish",
         "enabled",
-        "alowed_time",
         "on_start",
         "converted",
         "warning_times",
@@ -478,12 +483,12 @@ def _finish_ban_rules_migration(connection):
             continue
         start_time = legacy_rule.get("start_time", f"{int(start_hour):02d}:00")
         end_time = legacy_rule.get("end_time", f"{int(end_hour):02d}:00")
-        program = legacy_rule.get("programs", legacy_rule.get("program", processes_json))
-        if isinstance(program, str):
+        programs = legacy_rule.get("programs", legacy_rule.get("programs", processes_json))
+        if isinstance(programs, str):
             try:
-                program = json.loads(program)
+                programs = json.loads(programs)
             except json.JSONDecodeError:
-                program = [program]
+                programs = [programs]
 
         days = legacy_rule.get("days")
         if not isinstance(days, list):
@@ -493,23 +498,23 @@ def _finish_ban_rules_migration(connection):
             productive = []
         select_type = legacy_rule.get("select_type", "")
         allowed_hours = legacy_rule.get("allowed_hours", 0)
-        alowed_time = legacy_rule.get("allowed_time", float(allowed_minutes) * 60)
-        time_left = legacy_rule.get("time_left", alowed_time)
+        
+        time_left = legacy_rule.get("time_left", allowed_hours)
         converted = legacy_rule.get("converted", [])
         warning_times = legacy_rule.get("warning_times", [])
 
         connection.execute(
             """
             INSERT OR REPLACE INTO ban_rules (
-                name, program, start_time, end_time, days, productive,
+                name, programs, start_time, end_time, days, productive,
                 select_type, allowed_hours, time_left, on_finish, enabled,
-                alowed_time, on_start, converted, warning_times
+                on_start, converted, warning_times
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 name,
-                _encode_json(program if isinstance(program, list) else []),
+                _encode_json(programs if isinstance(programs, list) else []),
                 start_time,
                 end_time,
                 _encode_json(days),
@@ -519,7 +524,6 @@ def _finish_ban_rules_migration(connection):
                 float(time_left or 0),
                 int(bool(legacy_rule.get("on_finish", 0))),
                 int(bool(legacy_rule.get("enabled", True))),
-                float(alowed_time or 0),
                 int(bool(legacy_rule.get("on_start", 0))),
                 _encode_json(converted if isinstance(converted, list) else []),
                 _encode_json(warning_times if isinstance(warning_times, list) else []),
@@ -563,7 +567,7 @@ def init_db(db_path=None):
             }
             pending_ban_columns = {
                 "name": "TEXT",
-                "program": "TEXT",
+                "programs": "TEXT",
                 "start_time": "TEXT",
                 "end_time": "TEXT",
                 "days": "TEXT",
@@ -573,7 +577,6 @@ def init_db(db_path=None):
                 "time_left": "REAL",
                 "on_finish": "INTEGER",
                 "enabled": "INTEGER",
-                "alowed_time": "REAL",
                 "on_start": "INTEGER",
                 "converted": "TEXT",
                 "warning_times": "TEXT",
@@ -639,9 +642,9 @@ def load_blacklist():
         connection.row_factory = sqlite3.Row
         rows = connection.execute(
             """
-            SELECT name, program, start_time, end_time, days, productive,
-                   select_type, allowed_hours, time_left, on_finish, enabled,
-                   alowed_time, on_start, converted, warning_times
+            SELECT name, programs, start_time, end_time, days, productive,
+                   select_type, allowed_hours, time_left, on_finish, enabled, 
+                   on_start, converted, warning_times
             FROM ban_rules
             ORDER BY name
             """
@@ -649,7 +652,7 @@ def load_blacklist():
 
     for row in rows:
         rule = dict(row)
-        for column in ("program", "days", "productive", "converted", "warning_times"):
+        for column in ("programs", "days", "productive", "converted", "warning_times"):
             try:
                 rule[column] = json.loads(rule[column] or "[]")
             except (json.JSONDecodeError, TypeError):
@@ -657,7 +660,7 @@ def load_blacklist():
 
         groups[rule["name"]] = {
             "name": rule["name"],
-            "programs": rule["program"],
+            "programs": rule["programs"],
             "start_time": rule["start_time"],
             "end_time": rule["end_time"],
             "days": rule["days"],
@@ -667,7 +670,6 @@ def load_blacklist():
             "time_left": rule["time_left"],
             "on_start": _load_action(rule["on_start"]),
             "enabled": bool(rule["enabled"]),
-            "allowed_time": rule["alowed_time"],
             "on_finish": _load_action(rule["on_finish"]),
             "converted": rule["converted"],
             "warning_times": rule["warning_times"],
@@ -726,13 +728,13 @@ def save_blacklist(time_groups):
         connection.executemany(
             """
             INSERT INTO ban_rules (
-                name, program, start_time, end_time, days, productive,
+                name, programs, start_time, end_time, days, productive,
                 select_type, allowed_hours, time_left, on_finish, enabled,
-                alowed_time, on_start, converted, warning_times
+                on_start, converted, warning_times
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(name) DO UPDATE SET
-                program = excluded.program,
+                programs = excluded.programs,
                 start_time = excluded.start_time,
                 end_time = excluded.end_time,
                 days = excluded.days,
@@ -742,7 +744,6 @@ def save_blacklist(time_groups):
                 time_left = excluded.time_left,
                 on_finish = excluded.on_finish,
                 enabled = excluded.enabled,
-                alowed_time = excluded.alowed_time,
                 on_start = excluded.on_start,
                 converted = excluded.converted,
                 warning_times = excluded.warning_times
@@ -805,7 +806,7 @@ def migrate_pending_changes(conn):
                              CHECK (op IN ('replace', 'add', 'remove')),
                 old_name     TEXT,
                 name         TEXT NOT NULL,
-                program      TEXT NOT NULL DEFAULT '[]',
+                programs     TEXT NOT NULL DEFAULT '[]',
                 start_time   TEXT NOT NULL DEFAULT '00:00',
                 end_time     TEXT NOT NULL DEFAULT '23:59',
                 days         TEXT NOT NULL DEFAULT '[]',
@@ -815,7 +816,6 @@ def migrate_pending_changes(conn):
                 time_left    REAL NOT NULL DEFAULT 0 CHECK (time_left >= 0),
                 on_finish    TEXT NOT NULL DEFAULT '0',
                 enabled      INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
-                alowed_time  REAL NOT NULL DEFAULT 0 CHECK (alowed_time >= 0),
                 on_start     TEXT NOT NULL DEFAULT '0',
                 converted    TEXT NOT NULL DEFAULT '[]',
                 warning_times TEXT NOT NULL DEFAULT '[]'
@@ -823,14 +823,14 @@ def migrate_pending_changes(conn):
         """)
         conn.execute("""
             INSERT INTO pending_changes_new (
-                op, old_name, name, program, start_time, end_time, days,
+                op, old_name, name, programs, start_time, end_time, days,
                 productive, select_type, allowed_hours, time_left, on_finish,
-                enabled, alowed_time, on_start, converted, warning_times
+                enabled, on_start, converted, warning_times
             )
             SELECT
-                COALESCE(op, 'replace'), name, name, program, start_time,
+                COALESCE(op, 'replace'), name, name, programs, start_time,
                 end_time, days, productive, select_type, allowed_hours,
-                time_left, on_finish, enabled, alowed_time, on_start,
+                time_left, on_finish, enabled, on_start,
                 COALESCE(converted, convertted, '[]'),
                 COALESCE(warning_times, warning_tiimes, '[]')
             FROM pending_changes
@@ -841,6 +841,101 @@ def migrate_pending_changes(conn):
     except Exception:
         conn.rollback()
         raise
+def _load_pending(conn, name, op):
+    row = conn.execute(
+        """
+        SELECT id, program, productive, days, select_type, allowed_hours,
+               time_left, on_finish, enabled, on_start, converted, warning_times
+        FROM pending_changes
+        WHERE name = ? AND op = ?
+        ORDER BY id LIMIT 1
+        """,
+        (name, op),
+    ).fetchone()
+    if row is None:
+        return None
+    return {
+        "id": row[0],
+        "program": json.loads(row[1]),
+        "productive": json.loads(row[2]),
+        "days": json.loads(row[3]),
+        "select_type": row[4],
+        "allowed_hours": row[5],
+        "time_left": row[6],
+        "on_finish": _loads(row[7], 0),
+        "enabled": row[8],
+        "on_start": _loads(row[9], 0),
+        "converted": _loads(row[10], []),
+        "warning_times": _loads(row[11], []),
+    }
+LIST_FIELDS = ("programs", "productive", "days", "warning_times",'converted')   # pending_changes column names
+
+def queue_list_change(group_name, op, group_rules):
+    """Queue adding/removing items on an existing group, merged with what's already pending."""
+    if op not in ("add", "remove"):
+        raise ValueError("op must be 'add' or 'remove'")
+    opposite = "remove" if op == "add" else "add"
+
+    group = vars.time_group[group_name]
+    live = {
+        "programs": list(group.get("programs", group.get("programs", []))),
+        "productive": list(group.get("productive", [])),
+        "days": list(group.get("days", [])),
+        "warning_times": list(group.get("warning_times", [])),
+    }
+    new = {"programs": list(group_rules.get("programs", [])), "productive": list(group_rules.get("productive", [])), "days": list(group_rules.get("days", [])), "warning_times": list(group_rules.get("warning_times", []))}
+
+    with closing(sqlite3.connect(get_database_path())) as conn:
+        migrate_pending_changes(conn)
+        conn.execute("BEGIN IMMEDIATE")   # lock so the read-modify-write can't interleave
+        try:
+            rows = {o: _load_pending(conn, group_name, o) for o in ("add", "remove")}
+            lists = {}
+            for o in ("add", "remove"):
+                row = rows[o] or {}                                   # no pending row -> empty dict
+                lists[o] = {f: list(row.get(f) or []) for f in LIST_FIELDS}
+            for f in LIST_FIELDS:
+                for x in new[f]:
+                    if op == "add":
+                        if x in lists["remove"][f]:          # cancels a pending removal
+                            lists["remove"][f].remove(x)
+                        elif x in live[f] or x in lists["add"][f]:
+                            continue                         # already there or already queued
+                        else:
+                            lists["add"][f].append(x)
+                    else:
+                        if x in lists["add"][f]:             # cancels a pending add
+                            lists["add"][f].remove(x)
+                        elif x in live[f] and x not in lists["remove"][f]:
+                            lists["remove"][f].append(x)
+                        # else: not in the group, nothing to remove
+
+            for o in ("add", "remove"):
+                row, l = rows[o], lists[o]
+                if not l["programs"] and not l["productive"]:
+                    if row:
+                        conn.execute("DELETE FROM pending_changes WHERE id = ?", (row["id"],))
+                elif row:
+                    conn.execute(
+                        "UPDATE pending_changes SET programs = ?, productive = ? WHERE id = ?",
+                        (json.dumps(l["programs"]), json.dumps(l["productive"]), row["id"]),
+                    )
+                else:
+                    rule = copy.deepcopy(group)
+                    rule["name"] = group_name
+                    rule.setdefault("start_time", "00:00")
+                    rule.setdefault("end_time", "23:59")
+                    rule["programs"] = l["programs"]
+                    rule["productive"] = l["productive"]
+                    from calculations.anomaly_to_ban_rule import add_to_pending
+
+                    add_to_pending(conn, rule, op=o)
+
+            conn.commit()
+            return lists
+        except Exception:
+            conn.rollback()
+            raise
 if __name__ == "__main__":
     init_db()
     print("Focused Up database initialized.")

@@ -14,6 +14,8 @@ import os
 import sqlite3
 import sys
 
+from db import db
+
 # ---- Config -----------------------------------------------------------------
 DB_PATH = os.environ.get("FOCUSUP_DB") or os.path.join(
     os.environ.get("LOCALAPPDATA", "."), "Focused Up", "usage.db"
@@ -67,7 +69,7 @@ def suggestion_to_rule(display_name, kind, details):
 
     return {
         "name": f"Auto: {display_name} {kind.replace('_', ' ')}",
-        "program": [display_name],           # app stores a list of display names
+        "programs": [display_name],           # app stores a list of display names
         "start_time": start_time,
         "end_time": end_time,
         "days": ALL_DAYS,
@@ -77,7 +79,6 @@ def suggestion_to_rule(display_name, kind, details):
         "time_left": allowed_minutes,        # starts full
         "on_finish": ON_FINISH,
         "enabled": 1,
-        "alowed_time": allowed_minutes,      # spelled as in your schema
         "on_start": ON_START,
         "converted": [],
         "warning_times": WARNING_TIMES,
@@ -92,34 +93,49 @@ def rule_exists(conn, name):
     return False
 
 
-def add_to_pending(conn, rule, op="add", old_name=None):
-    conn.execute(
-        """
-        INSERT INTO pending_changes (
-            name, program, start_time, end_time, days, productive,
-            select_type, allowed_hours, time_left, on_finish, enabled,
-            alowed_time, on_start, converted, warning_times
+
+def add_to_pending(conn, rule, op="replace", old_name=None):
+    if op not in ("replace", "add", "remove"):
+        raise ValueError(f"Unknown pending op: {op}")
+    allowed_time = rule.get("allowed_time", 0)
+
+    values = {
+        "op": op,
+        "id": None,  
+        "name": rule["name"],
+        "program": json.dumps(rule.get("programs", rule.get("program", []))),
+        "start_time": rule.get("start_time", "00:00"),
+        "end_time": rule.get("end_time", "23:59"),
+        "days": json.dumps(rule.get("days", [])),
+        "productive": json.dumps(rule.get("productive", [])),
+        "select_type": rule.get("select_type", "Queue"),
+        "allowed_hours": rule.get("allowed_hours", allowed_time / 7200),
+        "time_left": rule.get("time_left", allowed_time),
+        "on_finish": json.dumps(rule.get("on_finish", 0)),
+        "enabled": int(bool(rule.get("enabled", True))),
+        "alowed_time": rule.get("alowed_time", allowed_time),
+        "on_start": json.dumps(rule.get("on_start", 0)),
+        "converted": json.dumps(rule.get("converted", [])),
+        "warning_times": json.dumps(rule.get("warning_times", [])),
+    }
+
+    # replace rows are keyed by the live group they target; add/remove by group name
+     
+    existing =db._load_pending(conn, values['id'], op, )
+
+    if existing:
+        sets = ", ".join(f"{col} = ?" for col in values)
+        conn.execute(
+            f"UPDATE pending_changes SET {sets} WHERE id = ?",
+            (*values.values(), existing["id"]),
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """,
-        (
-            rule["name"],
-            json.dumps(rule["program"]),
-            rule["start_time"],
-            rule["end_time"],
-            json.dumps(rule["days"]),
-            json.dumps(rule["productive"]),
-            rule["select_type"],
-            rule["allowed_hours"],
-            rule["time_left"],
-            rule["on_finish"],
-            rule["enabled"],
-            rule["alowed_time"],
-            rule["on_start"],
-            json.dumps(rule["converted"]),
-            json.dumps(rule["warning_times"]),
-        ),
-    )
+    else:
+        cols = ", ".join(values)
+        marks = ", ".join("?" for _ in values)
+        conn.execute(
+            f"INSERT INTO pending_changes ({cols}) VALUES ({marks})",
+            tuple(values.values()),
+        )
     return rule["name"]
 
 

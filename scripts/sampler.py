@@ -1,18 +1,24 @@
 """Collect foreground and visible-window samples on Windows."""
 
+from pathlib import Path
+import sys
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
 import ctypes
 import os
 import sqlite3
 import time
 from datetime import datetime, timezone
-from pathlib import Path
 from contextlib import closing
 
 import psutil
 import win32gui
 import win32process
 
-from window_to_process import enum_taskbar_windows
+from helpers.window_to_process import enum_taskbar_windows
 
 
 SAMPLE_INTERVAL_SECONDS = 10

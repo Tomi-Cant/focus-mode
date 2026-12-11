@@ -1,19 +1,25 @@
 """Background integration for usage sampling, aggregation, and suggestions."""
 
+from pathlib import Path
+import sys
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
 import sqlite3
 import threading
 import time
 import argparse
 from contextlib import closing
 from datetime import datetime
-from pathlib import Path
-import anomaly_to_ban_rule
-from aggregate import aggregate_day
-from bans import adjust_bans_weekly, check_ban, finalize_ban_window
-from categories import get_category
-from db import get_database_path 
-from sampler import sample_once
-from suggest import apply_usage_config, generate_suggestions
+from calculations import anomaly_to_ban_rule
+from calculations.aggregate import aggregate_day
+from calculations.bans import adjust_bans_weekly, check_ban, finalize_ban_window
+from calculations.categories import get_category
+from db.db import get_database_path
+from scripts.sampler import sample_once
+from calculations.suggest import apply_usage_config, generate_suggestions
 
 
 def log_crash(database_path, message):
@@ -113,7 +119,7 @@ def run_usage_scheduler(config, database_path=None, stop_event=None, sleep=time.
                     _record_weekly_adjustment(database_path, today.isoformat())
             current_hour = datetime.now().astimezone().hour
             if current_hour != previous_hour:
-                import manual_buffer
+                from db import manual_buffer
 
                 with closing(sqlite3.connect(database_path)) as connection:
                     rules = connection.execute(
