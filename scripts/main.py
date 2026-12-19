@@ -102,7 +102,8 @@ def main():
     )
     index = 0
     finish_action = 0
-    time_list = vars.time_group
+    # Work on a copy so dropping today's off-day groups never deletes them when saved.
+    time_list = dict(vars.time_group)
     curr_time = datetime.datetime.now()
     is_same_day=find_last_run(curr_time)
     day_of_week = datetime.date.today().strftime("%A")
