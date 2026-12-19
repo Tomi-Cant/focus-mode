@@ -4,12 +4,10 @@
 import tkinter as tk
 import random
 import subprocess
-import vars
+from helpers import vars
 from pygame import mixer
 from tkinter import messagebox
 import os
-
-
 
 def cull_times(start, end, indx, time,set_temp):
     """Remove time entries that have passed their end time"""
@@ -139,7 +137,16 @@ def find_epic_games():
 
 
 def open_application(target):
-    subprocess.Popen([target], start_new_session=True)
+    if os.path.isfile(target) and os.access(target, os.X_OK):
+        command = [target]
+    else:
+        command = ["xdg-open", target]
+    subprocess.Popen(
+        command,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
 
 def play_audio():
     available_audio = get_audio()
@@ -160,17 +167,18 @@ def get_audio() -> list[str] :
     return vars.configs.get("active", [])
 
 def check_audio_files():     
-    audio_sets = os.path.join(vars.self_path, "assets", "audio")
-    audio_files = vars.configs.get("owned", [])
+    audio_sets = vars.audio_path
+    audio_files = []
     for folder, _, files in os.walk(audio_sets):
+        if folder.lower().endswith("warnings"):
+            continue
         for file in files:
             audio_path = os.path.join(folder, file)
-            if file.lower().endswith(".mp3") and audio_path not in audio_files:
-                audio_files.append(audio_path)
+            if file.lower().endswith(".mp3") or file.lower().endswith(".wav"): 
+                if audio_path not in audio_files:
+                    audio_files.append(audio_path)
     vars.configs["owned"] = audio_files
-    import json
-    with open(vars.config_path, "w") as f:
-        json.dump(vars.configs, f)
+    vars.save_configs(vars.configs)
 
 def load_audio(audio_path) ->mixer.Sound:
     if not mixer.get_init():
@@ -197,17 +205,19 @@ def time_check(end_times, idx, curr_time):
         return True
 def play_warning_audio(time):        
     warning_audio = vars.configs.get("warning_audio", {})
-    audio_path = warning_audio.get(str(int(time))+ "_left", None)
-    if audio_path and os.path.exists(audio_path):
-        audio =load_audio(audio_path)
+    audio_path = warning_audio.get(str(int(time /60)) + " mins.mp3", '')
+    abs_path = os.path.join(vars.audio_path,'warnings', audio_path) 
+    if audio_path and os.path.exists(abs_path):
+        audio =load_audio(abs_path)
         audio.set_volume(vars.configs["volume"])
         channel = mixer.Channel(1)
         if channel.get_busy():
             return
-        channel.play(audio, maxtime=4000)
+        channel.play(audio, maxtime=5500)
+        
     else:
         with open(vars.log_path, "a") as log:
-            log.write(f"        !Warning audio file not found for {time} seconds left\n")
+            log.write(f"        !Warning audio file not found for {int(time / 60)} minutes left\n")
 
 def contact_support():    
     import webbrowser
@@ -216,3 +226,5 @@ def contact_support():
     body = "Please describe your issue here."
     mailto_link = f"mailto:{support_email}?subject={subject}&body={body}"
     webbrowser.open(mailto_link) 
+if __name__ == "__main__":
+    play_warning_audio(300)

@@ -8,6 +8,9 @@ import json
 import tkinter as tk
 import re
 
+from db import db
+from helpers import paths
+
 root: tk.Tk = None #type:ignore
 
 selected_days = ["Monday", "Tuesday", "Wednesday",
@@ -22,11 +25,7 @@ time_var:str = ''
 
 #declaring paths
 def get_data_dir():
-    base_dir = os.environ.get(
-        "XDG_DATA_HOME",
-        os.path.join(os.path.expanduser("~"), ".local", "share"),
-    )
-    app_data = os.path.join(base_dir, "FocusUp")
+    app_data = str(paths.get_data_dir())
     os.makedirs(app_data, exist_ok=True)
     return app_data
 def get_self_dir():
@@ -35,22 +34,19 @@ def get_blacklist_path():
     return os.path.join(get_data_dir(), "blacklist.json")
 def get_log_path():
     return os.path.join(get_data_dir(), "log.txt")
-def get_config_path():
-    return os.path.join(get_data_dir(), "config.json")
-
+def get_audio_path():
+    return os.path.join(get_data_dir(), "assets", "audio")
 def save_config(data):
-    with open(get_blacklist_path(), "w") as f:
-        json.dump(data, f, indent=2)
+    db.save_blacklist(data)
+
 
 def load_blacklist():
-    path = get_blacklist_path()
-    if not os.path.exists(path):
-        return {}
-    try:
-        with open(path, "r") as f:
-            return json.load(f)
-    except (json.JSONDecodeError, OSError):
-        return {}
+    return db.load_blacklist()
+
+
+def save_configs(data):
+    db.save_app_config(data, source="config")
+    db.save_audio_paths(data.get("owned", []), data.get("active", []))
 
 
 def _looks_like_time(value):
@@ -109,6 +105,11 @@ def normalize_time_groups(raw_groups):
         if not isinstance(warning_times, list):
             warning_times = default_warning_times
         data["warning_times"] = warning_times
+        data.setdefault("no_productive_silenced", False)
+        data.setdefault("programs", [])
+        data.setdefault("converted", [])
+        data.setdefault("days", [])
+        data.setdefault("end_time", "23:59")
         if not data.get("start_time") and _looks_like_time(str(key)):
             data["start_time"] = str(key)
         elif not data.get("start_time"):
@@ -122,28 +123,38 @@ self_path = get_self_dir()
 root_dir = os.path.expanduser("~")
 log_path = get_log_path()
 json_path = get_blacklist_path()
-config_path = get_config_path()
-
-#initializing data files
-if not os.path.exists(json_path):
-    with open(json_path, "w", encoding="utf-8") as f:
-        json.dump({"time_list": {}}, f, indent=4)
+audio_path = get_audio_path()
+# Application configuration is stored only in SQLite.
+db.init_db()
 if not os.path.exists(log_path):
     with open(log_path, "w", encoding="utf-8") as f:
         f.write("Log initialized\n")
-if not os.path.exists(config_path):
-    with open(config_path, "w", encoding= "utf-8") as f:
-        json.dump({"active": [],"owned": [],"enabled": False,"volume": 1},f, indent = 4)
-        
-with open(json_path, "r", encoding="utf-8") as f:
-    session_temp :dict = json.load(f)
-original_time_list = session_temp.get('time_list', {})
+if not os.path.exists(audio_path):
+    os.makedirs(audio_path, exist_ok=True)        
+
+session_temp = {"time_list": db.load_blacklist()}
+original_time_list = session_temp["time_list"]
 time_group : dict = normalize_time_groups(original_time_list)
 session_temp['time_list'] = time_group
 
 if original_time_list != time_group:
-    with open(json_path, "w", encoding="utf-8") as f:
-        json.dump(session_temp, f, indent=2)
-with open(config_path, "r", encoding= "utf-8") as f:
-    configs :dict = json.load(f)
-
+    db.save_blacklist(time_group)
+configs = db.load_app_config(
+    defaults={
+        
+        "volume": 1,
+        "idle_threshold_seconds": 60,
+        "sample_interval_seconds": 10,
+        "foreground_weight": 1.0,
+        "open_weight": 0.25,
+        "category_caps_minutes": {
+            "game": 120,
+            "social": 90,
+            "video": 120,
+            "work": 480,
+            "browser": 180,
+            "other": 240,
+        },
+    },
+)
+configs["owned"], configs["active"] = db.load_audio_paths()
