@@ -1776,7 +1776,9 @@ class FocusModeUI:
             self.update_custom_finish_controls()
              
             end_time = time_data.get('end_time', '00:00')
-            allowed_time = time_data.get('allowed_time', 0) / 7200
+            allowed_time = time_data.get(
+                'allowed_hours', time_data.get('allowed_time', 0) / 7200
+            )
              
             start_time = time_data.get('start_time', '00:00')
             self.hour_var.set(start_time[:2])

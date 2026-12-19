@@ -12,7 +12,7 @@ import threading
 import time
 import argparse
 from contextlib import closing
-from datetime import datetime
+from datetime import datetime, timedelta
 from calculations import anomaly_to_ban_rule
 from calculations.aggregate import aggregate_day
 from calculations.bans import adjust_bans_weekly, check_ban, finalize_ban_window
@@ -157,6 +157,8 @@ def run_usage_scheduler_once(database_path=None):
     database_path = Path(database_path) if database_path else get_database_path()
     today = datetime.now().date()
 
+    # Finish the day that just ended before its samples age out.
+    aggregate_day((today - timedelta(days=1)).isoformat(), database_path=database_path)
     aggregate_day(today.isoformat(), database_path=database_path)
     generate_suggestions(database_path=database_path, date=today.isoformat())
     

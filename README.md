@@ -57,7 +57,7 @@ pip install -r requirements.txt
 Build the setup application:
 
 ```cmd
-pyinstaller --onedir --noupx --windowed --icon=focused_up_logo.ico --add-data "scripts/*.py;scripts" --add-data "ui/*.py;ui" --add-data "calculations/*.py;calculations" --add-data "helpers/*.py;helpers" --add-data "db/*.py;db" --name "Focused Up" scripts/initialize_app.py
+pyinstaller --onedir --noupx --windowed --icon=focused_up_logo.ico --add-data "scripts/*.py;scripts" --add-data "ui/*.py;ui" --add-data "calculations/*.py;calculations" --add-data "helpers/*.py;helpers" --add-data "db/*.py;db" --add-data "focused_up_logo.ico;." --name "Focused Up" scripts/initialize_app.py
 ```
 
 2. Put `focused_up_logo.ico` in the `dist` folder.

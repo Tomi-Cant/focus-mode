@@ -17,7 +17,7 @@ import time
 import json
 import subprocess
 import webbrowser
-from helpers.helper_funcs import time_seperator, cull_times, find_last_run, play_audio
+from helpers.helper_funcs import time_seperator, cull_times, find_last_run, play_audio, full_allowance
 
 from helpers import vars
 from db import manual_buffer
@@ -132,7 +132,7 @@ def main():
     
     
     for group in set_temp:
-        vars.time_group[group]["time_left"]=vars.time_group[group]["allowed_time"]
+        vars.time_group[group]["time_left"] = full_allowance(vars.time_group[group])
     
     while set_times != []:  # main loop goes through each time pair
         curr_time = datetime.datetime.now()

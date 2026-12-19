@@ -400,6 +400,20 @@ def _relax_ban_rules_checks(connection):
         f"INSERT INTO ban_rules ({cols}) SELECT {cols} FROM ban_rules_old"
     )
     connection.execute("DROP TABLE ban_rules_old")
+
+
+def _ensure_unique_ban_rule_names(connection):
+    """Schedules are upserted by name, which needs a unique index on that column."""
+    connection.execute(
+        """
+        DELETE FROM ban_rules
+        WHERE name IS NOT NULL
+          AND rowid NOT IN (SELECT MAX(rowid) FROM ban_rules GROUP BY name)
+        """
+    )
+    connection.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS ban_rules_name_key ON ban_rules (name)"
+    )
     
 def _prepare_ban_rules_migration(connection):
     required_columns = {
@@ -429,7 +443,7 @@ def _prepare_ban_rules_migration(connection):
     columns = {
         row[1] for row in connection.execute("PRAGMA table_info(ban_rules)")
     }
-    if columns == required_columns:
+    if required_columns <= columns:
         return
 
     connection.execute("ALTER TABLE ban_rules RENAME TO ban_rules_legacy")
@@ -559,6 +573,7 @@ def init_db(db_path=None):
             connection.executescript(_SCHEMA)
             _finish_ban_rules_migration(connection)
             _relax_ban_rules_checks(connection)
+            _ensure_unique_ban_rule_names(connection)
             connection.execute("DROP TABLE IF EXISTS buffer_state")
             pending_columns = {
                 row[1] for row in connection.execute(
@@ -709,7 +724,6 @@ def save_blacklist(time_groups):
             max(0.0, float(g.get("time_left", 0) or 0)),
             _store_action(g.get("on_finish", 0)),
             int(bool(g.get("enabled", True))),
-            max(0.0, float(g.get("allowed_time", 0) or 0)),
             _store_action(g.get("on_start", 0)),
             _encode_json(g.get("converted", [])),
             _encode_json(g.get("warning_times", [])),
@@ -844,7 +858,7 @@ def migrate_pending_changes(conn):
 def _load_pending(conn, name, op):
     row = conn.execute(
         """
-        SELECT id, program, productive, days, select_type, allowed_hours,
+        SELECT id, programs, productive, days, select_type, allowed_hours,
                time_left, on_finish, enabled, on_start, converted, warning_times
         FROM pending_changes
         WHERE name = ? AND op = ?
@@ -856,7 +870,7 @@ def _load_pending(conn, name, op):
         return None
     return {
         "id": row[0],
-        "program": json.loads(row[1]),
+        "programs": json.loads(row[1]),
         "productive": json.loads(row[2]),
         "days": json.loads(row[3]),
         "select_type": row[4],

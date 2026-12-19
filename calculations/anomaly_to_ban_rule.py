@@ -101,9 +101,8 @@ def add_to_pending(conn, rule, op="replace", old_name=None):
 
     values = {
         "op": op,
-        "id": None,  
         "name": rule["name"],
-        "program": json.dumps(rule.get("programs", rule.get("program", []))),
+        "programs": json.dumps(rule.get("programs", rule.get("program", []))),
         "start_time": rule.get("start_time", "00:00"),
         "end_time": rule.get("end_time", "23:59"),
         "days": json.dumps(rule.get("days", [])),
@@ -113,7 +112,6 @@ def add_to_pending(conn, rule, op="replace", old_name=None):
         "time_left": rule.get("time_left", allowed_time),
         "on_finish": json.dumps(rule.get("on_finish", 0)),
         "enabled": int(bool(rule.get("enabled", True))),
-        "alowed_time": rule.get("alowed_time", allowed_time),
         "on_start": json.dumps(rule.get("on_start", 0)),
         "converted": json.dumps(rule.get("converted", [])),
         "warning_times": json.dumps(rule.get("warning_times", [])),
@@ -121,7 +119,7 @@ def add_to_pending(conn, rule, op="replace", old_name=None):
 
     # replace rows are keyed by the live group they target; add/remove by group name
      
-    existing =db._load_pending(conn, values['id'], op, )
+    existing = db._load_pending(conn, rule["name"], op)
 
     if existing:
         sets = ", ".join(f"{col} = ?" for col in values)

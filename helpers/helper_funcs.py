@@ -55,6 +55,11 @@ def read_last_x_lines(path, lines) -> list[str]:
     with open(path, 'r') as f:
         return f.readlines()[len(f.readlines())-lines-1:]
            
+def full_allowance(group):
+    """Return a group's full daily allowance in the units `time_left` counts down."""
+    return float(group.get("allowed_hours", 0) or 0) * 7200
+
+
 def find_last_run(curr_time ):
     found = False
     for line in read_last_x_lines(vars.log_path,5):
@@ -64,7 +69,7 @@ def find_last_run(curr_time ):
     if found:
         return found  
     for group in vars.time_group.values():
-        group["time_left"] = group["allowed_time"]
+        group["time_left"] = full_allowance(group)
     return found
 
 def find_steam_games():

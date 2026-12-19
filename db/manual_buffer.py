@@ -430,7 +430,11 @@ def _row_columns(connection, table_name):
 
 def _apply_change(connection, target_table, key, payload):
     columns = _row_columns(connection, target_table)
-    payload = dict(payload)
+    payload = {
+        column: value
+        for column, value in payload.items()
+        if column not in ("id", "op", "old_name")
+    }
     payload["name"] = key
 
     if "convertted" in payload and "converted" in columns and "converted" not in payload:
@@ -455,27 +459,33 @@ def flush_pending(database_path=None):
     init_buffer(database_path)
     with _LOCK:
         with closing(_connect(database_path)) as connection:
-            rows = connection.execute("SELECT * FROM pending_changes").fetchall()
+            rows = connection.execute(
+                "SELECT rowid AS pending_rowid, * FROM pending_changes"
+            ).fetchall()
             if not rows:
                 return True
 
             try:
                 connection.execute("BEGIN IMMEDIATE")
-                for row in rows:
+                for index, row in enumerate(rows):
                     payload = dict(row)
+                    pending_rowid = payload.pop("pending_rowid")
                     name = payload["name"]
-                    savepoint = "pending_%s" % name.replace(" ", "_").replace("'", "")
+                    savepoint = "pending_%d" % index
                     connection.execute("SAVEPOINT %s" % savepoint)
                     try:
                         _apply_change(connection, "ban_rules", name, payload)
                     except Exception as error:
                         connection.execute("ROLLBACK TO %s" % savepoint)
                         connection.execute("RELEASE %s" % savepoint)
+                        # Keep the change queued so it is retried at the next rollover.
                         _log("Buffered change failed for rule=%s error=%s" % (name, error))
                         continue
+                    connection.execute(
+                        "DELETE FROM pending_changes WHERE rowid = ?", (pending_rowid,)
+                    )
                     connection.execute("RELEASE %s" % savepoint)
 
-                connection.execute("DELETE FROM pending_changes")
                 connection.commit()
             except Exception as error:
                 connection.rollback()
