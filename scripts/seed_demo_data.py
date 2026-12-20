@@ -23,6 +23,7 @@ import random
 import shutil
 import sqlite3
 import sys
+from contextlib import closing
 from datetime import date, datetime, time, timedelta
 
 SAMPLE_SECONDS = 10       # spacing of foreground samples (matches the sampler loop)
@@ -172,7 +173,7 @@ def default_db_path():
 
 def ensure_tables(path):
     """Make sure the schema exists; reuse the app's init_db() when possible."""
-    with sqlite3.connect(path) as conn:
+    with closing(sqlite3.connect(path)) as conn, conn:
         have = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     if {"samples", "daily_usage", "app_settings"} <= have:
         return
@@ -219,7 +220,7 @@ def main():
             all_samples += sample_rows(day, blocks, windows)
 
     first, last = days[0].isoformat(), days[-1].isoformat()
-    with sqlite3.connect(path) as conn:
+    with closing(sqlite3.connect(path)) as conn, conn:
         # Replace the seeded date range so re-running never duplicates rows
         conn.execute("DELETE FROM daily_usage WHERE date BETWEEN ? AND ?", (first, last))
         conn.executemany(

@@ -1939,7 +1939,7 @@ class FocusModeUI:
 
                 with closing(sqlite3.connect(vars.db.get_database_path())) as conn:
                     vars.db.migrate_pending_changes(conn)
-                    add_to_pending(conn, rule, op="add", old_name=current_group)
+                    add_to_pending(conn, rule, op="replace", old_name=current_group)
                     conn.commit()
 
                 messagebox.showinfo(

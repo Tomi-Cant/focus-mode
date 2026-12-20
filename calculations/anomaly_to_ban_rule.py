@@ -13,6 +13,7 @@ import json
 import os
 import sqlite3
 import sys
+from contextlib import closing
 
 from db import db
 
@@ -87,10 +88,12 @@ def suggestion_to_rule(display_name, kind, details):
 
 # ---- Pending changes --------------------------------------------------------
 def rule_exists(conn, name):
-    for table in ("pending_changes", "ban_rules"):
-        if conn.execute(f"SELECT 1 FROM {table} WHERE name = ?", (name,)).fetchone():
-            return True
-    return False
+    db.ensure_pending_changes(conn)
+    queries = (
+        "SELECT 1 FROM pending_changes WHERE table_name = 'ban_rules' AND name = ?",
+        "SELECT 1 FROM ban_rules WHERE name = ?",
+    )
+    return any(conn.execute(query, (name,)).fetchone() for query in queries)
 
 
 
@@ -99,9 +102,12 @@ def add_to_pending(conn, rule, op="replace", old_name=None):
         raise ValueError(f"Unknown pending op: {op}")
     allowed_time = rule.get("allowed_time", 0)
 
+    db.ensure_pending_changes(conn)
     values = {
+        "table_name": "ban_rules",
         "op": op,
         "name": rule["name"],
+        "old_name": old_name if old_name and old_name != rule["name"] else None,
         "programs": json.dumps(rule.get("programs", rule.get("program", []))),
         "start_time": rule.get("start_time", "00:00"),
         "end_time": rule.get("end_time", "23:59"),
@@ -171,7 +177,7 @@ if __name__ == "__main__":
     only_id = int(sys.argv[1]) if len(sys.argv) > 1 else None
 
     # 'with' commits on success and rolls back if anything fails
-    with sqlite3.connect(DB_PATH) as conn:
+    with closing(sqlite3.connect(DB_PATH)) as conn, conn:
         suggestions = fetch_suggestions(conn, only_id)
 
         if not suggestions:
