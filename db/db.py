@@ -816,8 +816,8 @@ def ensure_pending_changes(connection):
             if "name" in old_columns:
                 selected = {
                     "op": (
-                        "CASE WHEN op IN ('replace', 'add', 'remove') THEN op "
-                        "ELSE 'replace' END"
+                        # The old editor queued whole-schedule saves as 'add'.
+                        "CASE WHEN op = 'remove' THEN op ELSE 'replace' END"
                         if "op" in old_columns
                         else "'replace'"
                     ),
