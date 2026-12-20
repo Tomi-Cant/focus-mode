@@ -17,7 +17,7 @@ import time
 import json
 import subprocess
 import webbrowser
-from helpers.helper_funcs import time_seperator, cull_times, find_last_run, play_audio
+from helpers.helper_funcs import time_seperator, cull_times, find_last_run, play_audio, full_allowance
 
 from helpers import vars
 from db import manual_buffer
@@ -102,7 +102,8 @@ def main():
     )
     index = 0
     finish_action = 0
-    time_list = vars.time_group
+    # Work on a copy so dropping today's off-day groups never deletes them when saved.
+    time_list = dict(vars.time_group)
     curr_time = datetime.datetime.now()
     is_same_day=find_last_run(curr_time)
     day_of_week = datetime.date.today().strftime("%A")
@@ -132,7 +133,7 @@ def main():
     
     
     for group in set_temp:
-        vars.time_group[group]["time_left"]=vars.time_group[group]["allowed_time"]
+        vars.time_group[group]["time_left"] = full_allowance(vars.time_group[group])
     
     while set_times != []:  # main loop goes through each time pair
         curr_time = datetime.datetime.now()

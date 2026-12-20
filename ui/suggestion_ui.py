@@ -206,7 +206,9 @@ def set_suggestion_outcome(suggestion, outcome, database_path=None):
             except OSError:
                 pass
         create_accepted_usage_limit(suggestion, database_path=database_path)
-        manual_buffer.flush_pending(database_path)
+    # The suggestion leaves the list right away; schedule and app-setting
+    # changes stay queued until the day rollover like every other edit.
+    manual_buffer.flush_pending(database_path, table_names=("suggestions",))
         
 
 
@@ -252,20 +254,34 @@ def create_accepted_usage_limit(suggestion, database_path=None):
     if initial_allowance >= window_minutes:
         return None
 
-    queue_change(
-        "ban_rules",
-        "set",
-        category,
-        {
-            "category": category,
-            "start_hour": start_hour,
-            "end_hour": end_hour,
-            "allowed_minutes": initial_allowance,
-            "updated_ts": datetime.now().astimezone().isoformat(timespec="seconds"),
-            "processes_json": json.dumps(features.get("processes", [process_name]), separators=(",", ":")),
-        },
-        database_path=database_path,
+    from calculations.anomaly_to_ban_rule import (
+        ALL_DAYS, ON_FINISH, ON_START, SELECT_TYPE, WARNING_TIMES,
     )
+
+    if suggestion.get("type") == "category_time_window_ban":
+        name = "Auto: %s category limit" % category
+    else:
+        # One schedule per app, so accepting a second app never replaces the first.
+        name = "Auto: %s %s limit" % (category, process_name)
+    rule = {
+        "name": name,
+        "programs": list(features.get("processes") or [process_name]),
+        "start_time": "%02d:00" % start_hour,
+        # Enforcement keeps a window within one day, so a late peak ends at midnight.
+        "end_time": "%02d:00" % end_hour if end_hour > start_hour else "23:59",
+        "days": ALL_DAYS,
+        "productive": [],
+        "select_type": SELECT_TYPE,
+        "allowed_hours": initial_allowance / 60,
+        "on_finish": ON_FINISH,
+        "enabled": 1,
+        "on_start": ON_START,
+        "converted": [],
+        "warning_times": WARNING_TIMES,
+    }
+    # time_left counts down in the same units as helper_funcs.full_allowance.
+    rule["time_left"] = rule["allowed_hours"] * 7200
+    queue_change("ban_rules", "set", rule["name"], rule, database_path=database_path)
     return {
         "category": category,
         "start_hour": start_hour,

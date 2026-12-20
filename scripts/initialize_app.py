@@ -48,7 +48,7 @@ TASK_CONFIG = {
 
 def get_setup_paths():
     source_dir = (
-        Path(sys.executable).resolve().parent.parent
+        Path(sys._MEIPASS)
         if getattr(sys, "frozen", False)
         else PROJECT_ROOT
     )
@@ -235,7 +235,7 @@ def initalize_app() -> None:
     if ask_desktop_icon() is True:
         shortcut_created = create_task.create_desktop_shortcut(
             str(pythonw_path),
-            str(script_dir / TASK_CONFIG["main"]["script"]),
+            str(script_dir / "initialize_app.py"),
         )
         if not shortcut_created:
             messagebox.showerror(

@@ -10,7 +10,8 @@ def get_icon_path():
         / "focused_up_logo.ico",
         Path(__file__).resolve().parent / "focused_up_logo.ico",
         Path.cwd() / "focused_up_logo.ico",
-        Path(paths.join(paths.abspath(paths.dirname(paths.dirname(sys.executable))) + "\\focused_up_logo.ico"))
+        Path(__file__).resolve().parents[1] / "focused_up_logo.ico",
+        Path(paths.abspath(paths.dirname(paths.dirname(sys.executable)))) / "focused_up_logo.ico",
     )
     for path in candidates:
         if path.is_file():

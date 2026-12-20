@@ -99,31 +99,37 @@ CREATE TABLE IF NOT EXISTS active_audio (
     FOREIGN KEY (path) REFERENCES audio_files (path) ON DELETE CASCADE
 );
 
-CREATE TABLE IF NOT EXISTS pending_changes (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    op TEXT NOT NULL CHECK (op IN ('replace', 'add', 'remove')),
-    name TEXT,
-    programs TEXT,
-    start_time TEXT,
-    end_time TEXT,
-    days TEXT,
-    productive TEXT,
-    select_type TEXT,
-    allowed_hours REAL,
-    time_left REAL,
-    on_finish INTEGER,
-    enabled INTEGER,
-    on_start INTEGER,
-    converted TEXT,
-    warning_times TEXT,
-    UNIQUE(id)
-);
-
 CREATE TABLE IF NOT EXISTS sampler_heartbeat (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     ts TEXT NOT NULL
 );
 """
+
+# One queue for every buffered write. Schedule edits use the ban_rules columns;
+# app_settings and suggestions edits keep their fields in payload_json.
+PENDING_CHANGES_COLUMNS = {
+    "id": "INTEGER PRIMARY KEY AUTOINCREMENT",
+    "table_name": "TEXT NOT NULL DEFAULT 'ban_rules' "
+    "CHECK (table_name IN ('ban_rules', 'app_settings', 'suggestions'))",
+    "op": "TEXT NOT NULL DEFAULT 'replace' "
+    "CHECK (op IN ('replace', 'add', 'remove', 'set', 'delete'))",
+    "name": "TEXT NOT NULL",
+    "old_name": "TEXT",
+    "programs": "TEXT",
+    "start_time": "TEXT",
+    "end_time": "TEXT",
+    "days": "TEXT",
+    "productive": "TEXT",
+    "select_type": "TEXT",
+    "allowed_hours": "REAL",
+    "time_left": "REAL",
+    "on_finish": "TEXT",
+    "enabled": "INTEGER",
+    "on_start": "TEXT",
+    "converted": "TEXT",
+    "warning_times": "TEXT",
+    "payload_json": "TEXT",
+}
 
 APP_NAME_FALLBACKS = {
     "chrome.exe": "Google Chrome",
@@ -400,6 +406,20 @@ def _relax_ban_rules_checks(connection):
         f"INSERT INTO ban_rules ({cols}) SELECT {cols} FROM ban_rules_old"
     )
     connection.execute("DROP TABLE ban_rules_old")
+
+
+def _ensure_unique_ban_rule_names(connection):
+    """Schedules are upserted by name, which needs a unique index on that column."""
+    connection.execute(
+        """
+        DELETE FROM ban_rules
+        WHERE name IS NOT NULL
+          AND rowid NOT IN (SELECT MAX(rowid) FROM ban_rules GROUP BY name)
+        """
+    )
+    connection.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS ban_rules_name_key ON ban_rules (name)"
+    )
     
 def _prepare_ban_rules_migration(connection):
     required_columns = {
@@ -429,7 +449,7 @@ def _prepare_ban_rules_migration(connection):
     columns = {
         row[1] for row in connection.execute("PRAGMA table_info(ban_rules)")
     }
-    if columns == required_columns:
+    if required_columns <= columns:
         return
 
     connection.execute("ALTER TABLE ban_rules RENAME TO ban_rules_legacy")
@@ -559,34 +579,9 @@ def init_db(db_path=None):
             connection.executescript(_SCHEMA)
             _finish_ban_rules_migration(connection)
             _relax_ban_rules_checks(connection)
+            _ensure_unique_ban_rule_names(connection)
             connection.execute("DROP TABLE IF EXISTS buffer_state")
-            pending_columns = {
-                row[1] for row in connection.execute(
-                    "PRAGMA table_info(pending_changes)"
-                )
-            }
-            pending_ban_columns = {
-                "name": "TEXT",
-                "programs": "TEXT",
-                "start_time": "TEXT",
-                "end_time": "TEXT",
-                "days": "TEXT",
-                "productive": "TEXT",
-                "select_type": "TEXT",
-                "allowed_hours": "REAL",
-                "time_left": "REAL",
-                "on_finish": "INTEGER",
-                "enabled": "INTEGER",
-                "on_start": "INTEGER",
-                "converted": "TEXT",
-                "warning_times": "TEXT",
-            }
-            for column, definition in pending_ban_columns.items():
-                if column not in pending_columns:
-                    connection.execute(
-                        "ALTER TABLE pending_changes ADD COLUMN %s %s"
-                        % (column, definition)
-                    )
+            ensure_pending_changes(connection)
             suggestion_columns = {
                 row[1] for row in connection.execute("PRAGMA table_info(suggestions)")
             }
@@ -618,7 +613,7 @@ def get_database_path():
 def load_app_config(source="config", defaults=None):
     """Load JSON-encoded application settings from SQLite."""
     config = dict(defaults or {})
-    with sqlite3.connect(get_database_path()) as connection:
+    with closing(sqlite3.connect(get_database_path())) as connection, connection:
         rows = connection.execute(
             "SELECT config_key, value_json FROM app_config WHERE source = ?",
             (source,),
@@ -631,14 +626,14 @@ def load_app_config(source="config", defaults=None):
 
 def save_app_config(config, source="config"):
     """Replace one application's settings stored in SQLite."""
-    with sqlite3.connect(get_database_path()) as connection:
+    with closing(sqlite3.connect(get_database_path())) as connection, connection:
         _store_legacy_values(connection, source, config)
 
 
 def load_blacklist():
     """Load schedule groups from SQLite."""
     groups = {}
-    with sqlite3.connect(get_database_path()) as connection:
+    with closing(sqlite3.connect(get_database_path())) as connection, connection:
         connection.row_factory = sqlite3.Row
         rows = connection.execute(
             """
@@ -709,14 +704,13 @@ def save_blacklist(time_groups):
             max(0.0, float(g.get("time_left", 0) or 0)),
             _store_action(g.get("on_finish", 0)),
             int(bool(g.get("enabled", True))),
-            max(0.0, float(g.get("allowed_time", 0) or 0)),
             _store_action(g.get("on_start", 0)),
             _encode_json(g.get("converted", [])),
             _encode_json(g.get("warning_times", [])),
         ))
 
     names = [r[0] for r in rows]
-    with sqlite3.connect(get_database_path()) as connection:
+    with closing(sqlite3.connect(get_database_path())) as connection, connection:
         if names:
             marks = ",".join("?" * len(names))
             connection.execute(
@@ -754,7 +748,7 @@ def save_blacklist(time_groups):
 
 def load_audio_paths():
     """Load the owned and active audio paths from SQLite."""
-    with sqlite3.connect(get_database_path()) as connection:
+    with closing(sqlite3.connect(get_database_path())) as connection, connection:
         owned = [
             row[0]
             for row in connection.execute(
@@ -774,7 +768,7 @@ def save_audio_paths(owned, active):
     """Synchronize the audio inventory and active selections."""
     owned_paths = sorted(set(owned))
     active_paths = sorted(set(active))
-    with sqlite3.connect(get_database_path()) as connection:
+    with closing(sqlite3.connect(get_database_path())) as connection, connection:
         connection.execute("DELETE FROM active_audio")
         connection.execute("DELETE FROM audio_files")
         connection.executemany(
@@ -792,62 +786,77 @@ def save_audio_paths(owned, active):
             [(path,) for path in active_paths if path in owned_paths],
         )
 
-def migrate_pending_changes(conn):
-    cols = {row[1] for row in conn.execute("PRAGMA table_info(pending_changes)")}
-    if "id" in cols:
-        return  # already migrated
+def ensure_pending_changes(connection):
+    """Create the pending_changes queue, upgrading any older layout in place."""
+    columns = [row[1] for row in connection.execute("PRAGMA table_info(pending_changes)")]
+    if set(PENDING_CHANGES_COLUMNS) <= set(columns):
+        return
 
-    conn.execute("BEGIN")
+    definition = ", ".join(
+        f"{column} {column_type}"
+        for column, column_type in PENDING_CHANGES_COLUMNS.items()
+    )
+    old_columns = set(columns)
+
+    def pick(*names):
+        present = [name for name in names if name in old_columns]
+        if not present:
+            return "NULL"
+        if len(present) == 1:
+            return present[0]
+        return "COALESCE(%s)" % ", ".join(present)
+
+    connection.execute("SAVEPOINT pending_changes_upgrade")
     try:
-        conn.execute("""
-            CREATE TABLE pending_changes_new (
-                id           INTEGER PRIMARY KEY AUTOINCREMENT,
-                op           TEXT NOT NULL DEFAULT 'replace'
-                             CHECK (op IN ('replace', 'add', 'remove')),
-                old_name     TEXT,
-                name         TEXT NOT NULL,
-                programs     TEXT NOT NULL DEFAULT '[]',
-                start_time   TEXT NOT NULL DEFAULT '00:00',
-                end_time     TEXT NOT NULL DEFAULT '23:59',
-                days         TEXT NOT NULL DEFAULT '[]',
-                productive   TEXT NOT NULL DEFAULT '[]',
-                select_type  TEXT NOT NULL DEFAULT '',
-                allowed_hours REAL NOT NULL DEFAULT 0 CHECK (allowed_hours >= 0),
-                time_left    REAL NOT NULL DEFAULT 0 CHECK (time_left >= 0),
-                on_finish    TEXT NOT NULL DEFAULT '0',
-                enabled      INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
-                on_start     TEXT NOT NULL DEFAULT '0',
-                converted    TEXT NOT NULL DEFAULT '[]',
-                warning_times TEXT NOT NULL DEFAULT '[]'
-            )
-        """)
-        conn.execute("""
-            INSERT INTO pending_changes_new (
-                op, old_name, name, programs, start_time, end_time, days,
-                productive, select_type, allowed_hours, time_left, on_finish,
-                enabled, on_start, converted, warning_times
-            )
-            SELECT
-                COALESCE(op, 'replace'), name, name, programs, start_time,
-                end_time, days, productive, select_type, allowed_hours,
-                time_left, on_finish, enabled, on_start,
-                COALESCE(converted, convertted, '[]'),
-                COALESCE(warning_times, warning_tiimes, '[]')
-            FROM pending_changes
-        """)
-        conn.execute("DROP TABLE pending_changes")
-        conn.execute("ALTER TABLE pending_changes_new RENAME TO pending_changes")
-        conn.commit()
+        if columns:
+            connection.execute("DROP TABLE IF EXISTS pending_changes_old")
+            connection.execute("ALTER TABLE pending_changes RENAME TO pending_changes_old")
+        connection.execute(f"CREATE TABLE pending_changes ({definition})")
+        if columns:
+            if "name" in old_columns:
+                selected = {
+                    "op": (
+                        # The old editor queued whole-schedule saves as 'add'.
+                        "CASE WHEN op = 'remove' THEN op ELSE 'replace' END"
+                        if "op" in old_columns
+                        else "'replace'"
+                    ),
+                    "name": "name",
+                    "old_name": pick("old_name"),
+                }
+                for column in (
+                    "programs", "start_time", "end_time", "days", "productive",
+                    "select_type", "allowed_hours", "time_left", "on_finish",
+                    "enabled", "on_start",
+                ):
+                    selected[column] = pick(column)
+                selected["converted"] = pick("converted", "convertted")
+                selected["warning_times"] = pick("warning_times", "warning_tiimes")
+                connection.execute(
+                    "INSERT INTO pending_changes (%s) SELECT %s FROM pending_changes_old "
+                    "WHERE name IS NOT NULL ORDER BY rowid"
+                    % (", ".join(selected), ", ".join(selected.values()))
+                )
+            connection.execute("DROP TABLE pending_changes_old")
     except Exception:
-        conn.rollback()
+        connection.execute("ROLLBACK TO pending_changes_upgrade")
+        connection.execute("RELEASE pending_changes_upgrade")
         raise
+    connection.execute("RELEASE pending_changes_upgrade")
+
+
+def migrate_pending_changes(conn):
+    ensure_pending_changes(conn)
+    conn.commit()
+
+
 def _load_pending(conn, name, op):
     row = conn.execute(
         """
-        SELECT id, program, productive, days, select_type, allowed_hours,
+        SELECT id, programs, productive, days, select_type, allowed_hours,
                time_left, on_finish, enabled, on_start, converted, warning_times
         FROM pending_changes
-        WHERE name = ? AND op = ?
+        WHERE table_name = 'ban_rules' AND name = ? AND op = ?
         ORDER BY id LIMIT 1
         """,
         (name, op),
@@ -856,7 +865,7 @@ def _load_pending(conn, name, op):
         return None
     return {
         "id": row[0],
-        "program": json.loads(row[1]),
+        "programs": json.loads(row[1]),
         "productive": json.loads(row[2]),
         "days": json.loads(row[3]),
         "select_type": row[4],

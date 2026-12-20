@@ -1776,7 +1776,9 @@ class FocusModeUI:
             self.update_custom_finish_controls()
              
             end_time = time_data.get('end_time', '00:00')
-            allowed_time = time_data.get('allowed_time', 0) / 7200
+            allowed_time = time_data.get(
+                'allowed_hours', time_data.get('allowed_time', 0) / 7200
+            )
              
             start_time = time_data.get('start_time', '00:00')
             self.hour_var.set(start_time[:2])
@@ -1937,7 +1939,7 @@ class FocusModeUI:
 
                 with closing(sqlite3.connect(vars.db.get_database_path())) as conn:
                     vars.db.migrate_pending_changes(conn)
-                    add_to_pending(conn, rule, op="add", old_name=current_group)
+                    add_to_pending(conn, rule, op="replace", old_name=current_group)
                     conn.commit()
 
                 messagebox.showinfo(

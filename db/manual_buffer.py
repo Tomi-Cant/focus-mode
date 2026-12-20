@@ -8,6 +8,8 @@ from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 
+from db import db
+
 
 BAN_CHANGES_APPLY_IMMEDIATELY = True
 
@@ -28,9 +30,13 @@ BAN_RULE_COLUMNS = [
     "on_finish",
     "enabled",
     "on_start",
-    "convertted",
-    "warning_tiimes",
+    "converted",
+    "warning_times",
 ]
+
+# Column that identifies a row in each buffered table.
+TABLE_KEYS = {"ban_rules": "name", "app_settings": "process_name", "suggestions": "id"}
+LIST_COLUMNS = ("programs", "productive", "days", "warning_times", "converted")
 
 
 def get_database_path():
@@ -64,36 +70,32 @@ def _connect(database_path=None):
 
 
 def init_buffer(database_path=None):
-    with closing(_connect(database_path)) as connection:
-        connection.execute(
-            """
-            CREATE TABLE IF NOT EXISTS pending_changes (
-                name TEXT PRIMARY KEY,
-                programs TEXT NOT NULL DEFAULT '[]',
-                start_time TEXT NOT NULL DEFAULT '00:00',
-                end_time TEXT NOT NULL DEFAULT '23:59',
-                days TEXT NOT NULL DEFAULT '[]',
-                productive TEXT NOT NULL DEFAULT '[]',
-                select_type TEXT NOT NULL DEFAULT '',
-                allowed_hours REAL NOT NULL DEFAULT 0 CHECK (allowed_hours >= 0),
-                time_left REAL NOT NULL DEFAULT 0 CHECK (time_left >= 0),
-                on_finish INTEGER NOT NULL DEFAULT 0 CHECK (on_finish IN (0, 1)),
-                enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
-                on_start INTEGER NOT NULL DEFAULT 0 CHECK (on_start IN (0, 1)),
-                convertted TEXT NOT NULL DEFAULT '[]',
-                warning_tiimes TEXT NOT NULL DEFAULT '[]'
-            );
-            """
-        )
-        connection.commit()
+    with closing(_connect(database_path)) as connection, connection:
+        db.ensure_pending_changes(connection)
 
 
 def _encode_json_fields(payload):
     encoded = dict(payload)
-    for col in ("programs", "days", "productive", "convertted", "warning_tiimes", "converted", "warning_times"):
+    for col in LIST_COLUMNS:
         if col in encoded and not isinstance(encoded[col], str):
             encoded[col] = json.dumps(encoded[col], ensure_ascii=False, separators=(",", ":"))
+    for col in ("on_start", "on_finish"):
+        if isinstance(encoded.get(col), dict):
+            encoded[col] = json.dumps(encoded[col], ensure_ascii=False, separators=(",", ":"))
     return encoded
+
+
+def _pending_payload(row):
+    """Return the fields a queued row writes to its target table."""
+    row = dict(row)
+    if row.get("table_name", "ban_rules") == "ban_rules":
+        return {
+            column: row[column]
+            for column in BAN_RULE_COLUMNS
+            if row.get(column) is not None
+        }
+    payload = _decode_pending_value(row.get("payload_json") or "{}")
+    return payload if isinstance(payload, dict) else {}
 
 
 def load_pending_into_memory(database_path=None):
@@ -101,22 +103,27 @@ def load_pending_into_memory(database_path=None):
     with _LOCK:
         _MIRROR.clear()
         with closing(_connect(database_path)) as connection:
-            rows = connection.execute("SELECT * FROM pending_changes").fetchall()
+            rows = connection.execute(
+                """
+                SELECT * FROM pending_changes
+                WHERE op IN ('replace', 'set', 'delete')
+                ORDER BY id
+                """
+            ).fetchall()
         for row in rows:
-            _MIRROR[("ban_rules", row["name"])] = {
-                "op": "set",
-                "payload": dict(row),
+            _MIRROR[(row["table_name"], row["name"])] = {
+                "op": "delete" if row["op"] == "delete" else "set",
+                "payload": _pending_payload(row),
             }
 
 
-def get_pending_changes(database_path=None):
-    """Return queued database changes in a stable, UI-friendly order."""
+def get_pending_changes(database_path=None, table_name="ban_rules"):
+    """Return queued changes for one table in a stable, UI-friendly order."""
     init_buffer(database_path)
     with closing(_connect(database_path)) as connection:
-        columns = _row_columns(connection, "pending_changes")
-        order_column = "id" if "id" in columns else "name"
         rows = connection.execute(
-            "SELECT * FROM pending_changes ORDER BY %s" % order_column
+            "SELECT * FROM pending_changes WHERE table_name = ? ORDER BY id",
+            (table_name,),
         ).fetchall()
     return [dict(row) for row in rows]
 
@@ -258,7 +265,8 @@ def update_pending_change(change_id, payload, database_path=None):
             editable_columns = [
                 column
                 for column in payload
-                if column in columns and column not in {"id", "op"}
+                if column in columns
+                and column not in {"id", "op", "table_name", "payload_json"}
             ]
             if not editable_columns:
                 return False
@@ -288,60 +296,75 @@ def delete_pending_change(change_id, database_path=None):
 
 
 def queue_change(table_name="ban_rules", op="set", key=None, payload=None, database_path=None):
-    if payload is None:
-        payload = {}
-    if key is None and "name" in payload:
-        key = payload["name"]
+    """Queue a set/delete of one row in a buffered table until the next rollover."""
+    if table_name not in ALLOWED_TABLES:
+        raise ValueError("Unknown buffered table: %s" % table_name)
+    if op not in ("set", "delete"):
+        raise ValueError("Unknown buffered op: %s" % op)
+    payload = dict(payload or {})
+    if key is None:
+        key = payload.get(TABLE_KEYS[table_name], payload.get("name"))
+    if key is None:
+        raise ValueError("A key is required to queue a %s change" % table_name)
     key = str(key)
-    
-    payload = _encode_json_fields(payload)
-    payload["name"] = key
 
     init_buffer(database_path)
 
     with _LOCK:
-        with closing(_connect(database_path)) as connection:
+        with closing(_connect(database_path)) as connection, connection:
+            existing = connection.execute(
+                """
+                SELECT * FROM pending_changes
+                WHERE table_name = ? AND name = ? AND op IN ('replace', 'set', 'delete')
+                ORDER BY id DESC LIMIT 1
+                """,
+                (table_name, key),
+            ).fetchone()
+            if op == "set" and existing is not None and existing["op"] != "delete":
+                payload = {**_pending_payload(existing), **payload}
+            connection.execute(
+                """
+                DELETE FROM pending_changes
+                WHERE table_name = ? AND name = ? AND op IN ('replace', 'set', 'delete')
+                """,
+                (table_name, key),
+            )
+
+            row = {"table_name": table_name, "name": key}
             if op == "delete":
-                connection.execute("DELETE FROM pending_changes WHERE name = ?", (key,))
-                connection.commit()
-                _MIRROR[("ban_rules", key)] = {"op": "delete", "payload": {}}
-                return
+                row["op"] = "delete"
+            elif table_name == "ban_rules":
+                row["op"] = "replace"
+                encoded = _encode_json_fields(payload)
+                row.update({
+                    column: encoded[column]
+                    for column in BAN_RULE_COLUMNS
+                    if column in encoded and column != "name"
+                })
+            else:
+                row["op"] = "set"
+                row["payload_json"] = json.dumps(
+                    payload, ensure_ascii=False, separators=(",", ":")
+                )
+            connection.execute(
+                "INSERT INTO pending_changes (%s) VALUES (%s)"
+                % (", ".join(row), ", ".join("?" for _ in row)),
+                tuple(row.values()),
+            )
 
-            columns = _row_columns(connection, "pending_changes")
-            valid_fields = [c for c in columns if c in payload]
-            
-            if not valid_fields:
-                valid_fields = ["name"]
-                payload["name"] = key
-
-            placeholders = ", ".join("?" for _ in valid_fields)
-            cols_str = ", ".join(valid_fields)
-            updates = ", ".join("%s = excluded.%s" % (c, c) for c in valid_fields if c != "name")
-            
-            sql = """
-            INSERT INTO pending_changes (%s)
-            VALUES (%s)
-            ON CONFLICT(name) DO UPDATE SET %s
-            """ % (cols_str, placeholders, updates or "name = excluded.name")
-
-            values = [payload[c] for c in valid_fields]
-            connection.execute(sql, values)
-            connection.commit()
-
-        _MIRROR[("ban_rules", key)] = {
-            "op": "set",
-            "payload": payload,
+        _MIRROR[(table_name, key)] = {
+            "op": op,
+            "payload": {} if op == "delete" else payload,
         }
 
 
 def _real_row(table_name, key, database_path=None):
+    key_column = TABLE_KEYS[table_name]
     with closing(_connect(database_path)) as connection:
-        columns = _row_columns(connection, "ban_rules")
-        if not columns:
+        if not _row_columns(connection, table_name):
             return None
-        unique_column = "name" if "name" in columns else "category"
         row = connection.execute(
-            "SELECT * FROM ban_rules WHERE %s = ?" % unique_column,
+            "SELECT * FROM %s WHERE %s = ?" % (table_name, key_column),
             (key,),
         ).fetchone()
     return dict(row) if row else None
@@ -429,62 +452,144 @@ def _row_columns(connection, table_name):
 
 
 def _apply_change(connection, target_table, key, payload):
+    """Upsert one row of target_table identified by its key column."""
+    key_column = TABLE_KEYS[target_table]
     columns = _row_columns(connection, target_table)
-    payload = dict(payload)
-    payload["name"] = key
+    payload = {
+        column: value
+        for column, value in payload.items()
+        if column in columns and column != "id" and value is not None
+    }
+    payload[key_column] = key
 
-    if "convertted" in payload and "converted" in columns and "converted" not in payload:
-        payload["converted"] = payload["convertted"]
-    if "warning_tiimes" in payload and "warning_times" in columns and "warning_times" not in payload:
-        payload["warning_times"] = payload["warning_tiimes"]
-
-    fields = [c for c in payload if c in columns]
+    fields = list(payload)
     values = [payload[c] for c in fields]
     placeholders = ",".join("?" for _ in fields)
-    updates = ",".join("%s = excluded.%s" % (c, c) for c in fields if c != "name")
+    updates = ",".join("%s = excluded.%s" % (c, c) for c in fields if c != key_column)
 
     sql = """
     INSERT INTO %s (%s) VALUES (%s)
-    ON CONFLICT(name) DO UPDATE SET %s
-    """ % (target_table, ",".join(fields), placeholders, updates or "name = excluded.name")
+    ON CONFLICT(%s) DO UPDATE SET %s
+    """ % (
+        target_table,
+        ",".join(fields),
+        placeholders,
+        key_column,
+        updates or "%s = excluded.%s" % (key_column, key_column),
+    )
 
     connection.execute(sql, values)
 
 
-def flush_pending(database_path=None):
+def _merge_rule_lists(connection, current, payload, op):
+    """Add or remove list items (programs, days, ...) on an existing schedule."""
+    updates = {}
+    for column in LIST_COLUMNS:
+        items = _decode_pending_value(payload.get(column))
+        if not isinstance(items, list):
+            continue
+        existing = _decode_pending_value(current[column])
+        existing = existing if isinstance(existing, list) else []
+        if op == "add":
+            merged = existing + [item for item in items if item not in existing]
+        else:
+            merged = [item for item in existing if item not in items]
+        updates[column] = json.dumps(merged, ensure_ascii=False, separators=(",", ":"))
+    if updates:
+        connection.execute(
+            "UPDATE ban_rules SET %s WHERE name = ?"
+            % ", ".join("%s = ?" % column for column in updates),
+            (*updates.values(), current["name"]),
+        )
+
+
+def _apply_pending_row(connection, row):
+    table_name, op, key = row["table_name"], row["op"], row["name"]
+    if op == "delete":
+        connection.execute(
+            "DELETE FROM %s WHERE %s = ?" % (table_name, TABLE_KEYS[table_name]),
+            (key,),
+        )
+        return
+
+    payload = _pending_payload(row)
+    if table_name == "suggestions":
+        columns = set(_row_columns(connection, "suggestions"))
+        fields = [c for c in payload if c in columns and c != "id"]
+        if fields:
+            connection.execute(
+                "UPDATE suggestions SET %s WHERE id = ?"
+                % ", ".join("%s = ?" % c for c in fields),
+                (*[payload[c] for c in fields], key),
+            )
+        return
+    if table_name == "app_settings":
+        _apply_change(connection, "app_settings", key, payload)
+        return
+
+    if op in ("add", "remove"):
+        current = connection.execute(
+            "SELECT * FROM ban_rules WHERE name = ?", (key,)
+        ).fetchone()
+        if current is not None:
+            _merge_rule_lists(connection, current, payload, op)
+            return
+        if op == "remove":
+            return
+    _apply_change(connection, "ban_rules", key, payload)
+    old_name = row["old_name"]
+    if old_name and old_name != key:
+        connection.execute("DELETE FROM ban_rules WHERE name = ?", (old_name,))
+
+
+def flush_pending(database_path=None, table_names=None):
+    """Apply queued changes; failed ones stay queued for the next rollover."""
     init_buffer(database_path)
     with _LOCK:
         with closing(_connect(database_path)) as connection:
-            rows = connection.execute("SELECT * FROM pending_changes").fetchall()
+            query = "SELECT * FROM pending_changes"
+            params = ()
+            if table_names:
+                params = tuple(table_names)
+                query += " WHERE table_name IN (%s)" % ",".join("?" for _ in params)
+            rows = connection.execute(query + " ORDER BY id", params).fetchall()
             if not rows:
                 return True
 
+            applied = []
             try:
                 connection.execute("BEGIN IMMEDIATE")
                 for row in rows:
-                    payload = dict(row)
-                    name = payload["name"]
-                    savepoint = "pending_%s" % name.replace(" ", "_").replace("'", "")
+                    savepoint = "pending_%d" % row["id"]
                     connection.execute("SAVEPOINT %s" % savepoint)
                     try:
-                        _apply_change(connection, "ban_rules", name, payload)
+                        _apply_pending_row(connection, row)
                     except Exception as error:
                         connection.execute("ROLLBACK TO %s" % savepoint)
                         connection.execute("RELEASE %s" % savepoint)
-                        _log("Buffered change failed for rule=%s error=%s" % (name, error))
+                        _log(
+                            "Buffered change failed for %s=%s error=%s"
+                            % (row["table_name"], row["name"], error)
+                        )
                         continue
+                    connection.execute(
+                        "DELETE FROM pending_changes WHERE id = ?", (row["id"],)
+                    )
                     connection.execute("RELEASE %s" % savepoint)
+                    applied.append((row["table_name"], row["name"]))
 
-                connection.execute("DELETE FROM pending_changes")
                 connection.commit()
             except Exception as error:
                 connection.rollback()
                 _log("Buffered transaction failed: %s" % error)
                 return False
 
-        _MIRROR.clear()
+        for key in applied:
+            _MIRROR.pop(key, None)
 
     return True
+
+
 def get_app_setting(process_name, database_path=None):
     normalized_name = str(process_name).strip().casefold()
     setting = _overlay("app_settings", normalized_name, database_path)
