@@ -262,7 +262,8 @@ def create_accepted_usage_limit(suggestion, database_path=None):
         "name": "Auto: %s category limit" % category,
         "programs": list(features.get("processes") or [process_name]),
         "start_time": "%02d:00" % start_hour,
-        "end_time": "%02d:00" % end_hour,
+        # Enforcement keeps a window within one day, so a late peak ends at midnight.
+        "end_time": "%02d:00" % end_hour if end_hour > start_hour else "23:59",
         "days": ALL_DAYS,
         "productive": [],
         "select_type": SELECT_TYPE,
