@@ -206,10 +206,9 @@ def set_suggestion_outcome(suggestion, outcome, database_path=None):
             except OSError:
                 pass
         create_accepted_usage_limit(suggestion, database_path=database_path)
-        manual_buffer.flush_pending(database_path)
-    else:
-        # Dismissed and snoozed suggestions leave the list right away.
-        manual_buffer.flush_pending(database_path, table_names=("suggestions",))
+    # The suggestion leaves the list right away; schedule and app-setting
+    # changes stay queued until the day rollover like every other edit.
+    manual_buffer.flush_pending(database_path, table_names=("suggestions",))
         
 
 
