@@ -258,8 +258,13 @@ def create_accepted_usage_limit(suggestion, database_path=None):
         ALL_DAYS, ON_FINISH, ON_START, SELECT_TYPE, WARNING_TIMES,
     )
 
+    if suggestion.get("type") == "category_time_window_ban":
+        name = "Auto: %s category limit" % category
+    else:
+        # One schedule per app, so accepting a second app never replaces the first.
+        name = "Auto: %s %s limit" % (category, process_name)
     rule = {
-        "name": "Auto: %s category limit" % category,
+        "name": name,
         "programs": list(features.get("processes") or [process_name]),
         "start_time": "%02d:00" % start_hour,
         # Enforcement keeps a window within one day, so a late peak ends at midnight.
