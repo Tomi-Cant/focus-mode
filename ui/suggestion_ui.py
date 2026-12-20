@@ -226,26 +226,34 @@ def _peak_hour(features):
 
 
 def _queued_or_saved_programs(rule_name, database_path=None):
-    """Programs already in the pending or saved schedule with this name."""
+    """Programs of the enabled pending or saved schedule with this name."""
     manual_buffer.init_buffer(database_path)
     path = database_path or get_database_path()
-    queries = (
-        "SELECT programs FROM pending_changes WHERE table_name = 'ban_rules' "
-        "AND name = ? AND op = 'replace' ORDER BY id DESC LIMIT 1",
-        "SELECT programs FROM ban_rules WHERE name = ?",
-    )
     with closing(sqlite3.connect(path)) as connection:
-        for query in queries:
-            try:
-                row = connection.execute(query, (rule_name,)).fetchone()
-            except sqlite3.OperationalError:
-                continue
-            if row and row[0]:
-                try:
-                    return list(json.loads(row[0]))
-                except (TypeError, json.JSONDecodeError):
-                    return []
-    return []
+        try:
+            if connection.execute(
+                "SELECT 1 FROM pending_changes WHERE table_name = 'ban_rules' "
+                "AND old_name = ?",
+                (rule_name,),
+            ).fetchone():
+                return []  # being renamed away; its apps move with the new name
+            row = connection.execute(
+                "SELECT programs, enabled FROM pending_changes "
+                "WHERE table_name = 'ban_rules' AND name = ? AND op = 'replace' "
+                "ORDER BY id DESC LIMIT 1",
+                (rule_name,),
+            ).fetchone() or connection.execute(
+                "SELECT programs, enabled FROM ban_rules WHERE name = ?",
+                (rule_name,),
+            ).fetchone()
+        except sqlite3.OperationalError:
+            return []
+    if not row or not row[0] or row[1] == 0:
+        return []
+    try:
+        return list(json.loads(row[0]))
+    except (TypeError, json.JSONDecodeError):
+        return []
 
 
 def create_accepted_usage_limit(suggestion, database_path=None):
