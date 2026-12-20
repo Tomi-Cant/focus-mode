@@ -225,6 +225,29 @@ def _peak_hour(features):
     return 18
 
 
+def _queued_or_saved_programs(rule_name, database_path=None):
+    """Programs already in the pending or saved schedule with this name."""
+    manual_buffer.init_buffer(database_path)
+    path = database_path or get_database_path()
+    queries = (
+        "SELECT programs FROM pending_changes WHERE table_name = 'ban_rules' "
+        "AND name = ? AND op = 'replace' ORDER BY id DESC LIMIT 1",
+        "SELECT programs FROM ban_rules WHERE name = ?",
+    )
+    with closing(sqlite3.connect(path)) as connection:
+        for query in queries:
+            try:
+                row = connection.execute(query, (rule_name,)).fetchone()
+            except sqlite3.OperationalError:
+                continue
+            if row and row[0]:
+                try:
+                    return list(json.loads(row[0]))
+                except (TypeError, json.JSONDecodeError):
+                    return []
+    return []
+
+
 def create_accepted_usage_limit(suggestion, database_path=None):
     """Create a buffered adaptive ban from an accepted app suggestion."""
     try:
@@ -258,9 +281,13 @@ def create_accepted_usage_limit(suggestion, database_path=None):
         ALL_DAYS, ON_FINISH, ON_START, SELECT_TYPE, WARNING_TIMES,
     )
 
+    name = "Auto: %s category limit" % category
     rule = {
-        "name": "Auto: %s category limit" % category,
-        "programs": list(features.get("processes") or [process_name]),
+        "name": name,
+        "programs": list(dict.fromkeys(
+            _queued_or_saved_programs(name, database_path)
+            + list(features.get("processes") or [process_name])
+        )),
         "start_time": "%02d:00" % start_hour,
         # Enforcement keeps a window within one day, so a late peak ends at midnight.
         "end_time": "%02d:00" % end_hour if end_hour > start_hour else "23:59",
